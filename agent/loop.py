@@ -98,6 +98,16 @@ class AgentRun:
                 decision = self.perceiver.locate(shot.image, target, step)
                 state.vision = decision.report()
                 chosen_box = decision.box
+            elif target.action in ("double_click", "right_click"):
+                # Opening an item or a context menu is expected to change a large part of the screen.
+                changed = _changed_percent(before, shot.image)
+                screen_changed = changed is not None and changed >= MIN_CHANGED_PERCENT
+                effect = self.perceiver.opened_confirmed(shot.image, target, step) if screen_changed else None
+                state.vision = {"decision": "after_action", "screen_changed_percent": changed,
+                                "screen_changed": screen_changed, "visionpsy2_says_it_worked": effect,
+                                "effect_confirmed": effect is True}
+                self.logger.event("after_action", step=step, **state.vision)
+                chosen_box = None
             else:
                 changed = _changed_percent(before, shot.image)
                 local_change = changed is not None and MIN_CHANGED_PERCENT <= changed <= MAX_LOCAL_CHANGE_PERCENT

@@ -186,6 +186,47 @@ def draw_marks(image: Image.Image, marks: Sequence[Mark]) -> Image.Image:
     return canvas
 
 
+ITEM_MIN_SIDE = 16
+ITEM_MAX_FRACTION = 0.45
+ITEM_JOIN_KERNEL = (9, 13)  # (width, height): joins letters into words, and an icon with the label under it
+MAX_ITEMS_PER_TILE = 25
+
+
+def propose_items(image: Image.Image, region: Box) -> list[Box]:
+    """Borderless items inside `region` (desktop icons with labels, flat toolbar icons).
+
+    The fallback for what propose_boxes misses: no outline needed. Edges are dilated so the glyphs of
+    a label merge into one blob and an icon merges with the label below it; each blob's bounding box
+    is a candidate. Geometry only, like propose_boxes. Returned in full-image coordinates.
+    """
+    piece = np.asarray(image.convert("RGB").crop((region.x, region.y, region.x + region.w, region.y + region.h)))
+    gray = cv2.cvtColor(piece, cv2.COLOR_RGB2GRAY)
+    edges = cv2.Canny(gray, 50, 150)
+    joined = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_RECT, ITEM_JOIN_KERNEL))
+    count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(joined, connectivity=8)
+    found: list[Box] = []
+    for index in range(1, count):
+        x, y, w, h, _area = stats[index]
+        if w < ITEM_MIN_SIDE or h < ITEM_MIN_SIDE:
+            continue
+        if w > region.w * ITEM_MAX_FRACTION or h > region.h * ITEM_MAX_FRACTION:
+            continue
+        found.append(Box(int(x) + region.x, int(y) + region.y, int(w), int(h)))
+    found.sort(key=lambda b: b.area, reverse=True)
+    return found[:MAX_ITEMS_PER_TILE]
+
+
+def merge_items(boxes: Sequence[Box]) -> list[Box]:
+    """Drop near-duplicates from overlapping tiles, then sort in reading order."""
+    kept: list[Box] = []
+    for box in sorted(boxes, key=lambda b: b.area, reverse=True):
+        if any(box.iou(other) > DEDUPE_IOU or other.contains(box) for other in kept):
+            continue
+        kept.append(box)
+    kept.sort(key=lambda b: (b.y // 12, b.x))
+    return kept[:MAX_MARKS]
+
+
 def tiles(width: int, height: int, grid: int = 3, overlap: float = 0.15) -> list[Box]:
     step_w, step_h = width / grid, height / grid
     pad_w, pad_h = int(step_w * overlap), int(step_h * overlap)

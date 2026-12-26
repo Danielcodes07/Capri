@@ -281,7 +281,7 @@ Before building the agent we tested what VisionPsy2-850M can reliably do on our 
 So VisionPsy2 makes every decision through focused questions:
 
 1. **Look:** take a screenshot of the monitor under the cursor.
-2. **Mark:** OpenCV proposes button-like rectangles and numbers them. This is geometry only; it reads nothing.
+2. **Mark:** OpenCV proposes button-like rectangles and numbers them. This is geometry only; it reads nothing. If no box shows the label, a tiling fallback looks for borderless items (see [Known limits](#11-known-limits)).
 3. **Label scan:** VisionPsy2 checks each mark's zoomed crop: *"Does this UI element show the text 'Approve'?"*
 4. **Row check:** for each match, VisionPsy2 reads that row: *"Does this row show invoice INV-1042 for Northwind Traders?"*
 5. **Independent count:** on the whole screenshot, *"How many rows show invoice INV-1042 for Northwind Traders?"*
@@ -381,7 +381,7 @@ App errors and warnings go to `logs/app.log` (never screenshots). Model server o
 - **Speed.** Everything runs on the CPU. A full-screen question takes about 20 s because the screenshot becomes about 1,500 image tokens. Agent runs take 30 to 40 s, mostly for about 28 small VisionPsy2 questions.
 - **The planner model is optional.** The official benchmark numbers in [RESULTS.md](RESULTS.md) say which planner they used.
 - **Focus.** If another window jumps in front during an agent run, Capri skips the click and looks again. It doesn't bring the target window back to the front.
-- **Borderless items** (desktop icons, flat toolbar icons) are found less reliably than buttons with a border. The tiling fallback described in the brief is not wired in yet. Double-click and right-click actions exist.
+- **Borderless items** (desktop icons, flat toolbar icons). When no outlined box shows the label, a tiling fallback runs: VisionPsy2 checks 9 overlapping tiles, OpenCV proposes borderless items only inside the tiles where it said yes, and those go through the normal label scan and checks. The fallback is covered by tests on a synthetic desktop with a scripted stand-in for the model, but it hasn't been measured on a real desktop. It adds about 9 extra VisionPsy2 questions. Agent mode supports double-click ("open Recycle Bin") and right-click. For those, the check after acting asks VisionPsy2 whether the item opened or a menu appeared.
 - **Agent goals** must name the button text and the item, as in *"Approve invoice INV-1042 for Northwind Traders"* or *"click Export CSV"*. The rule-based planner doesn't plan multi-screen workflows.
 - **`.docx`** needs LibreOffice installed.
 
