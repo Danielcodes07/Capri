@@ -1,0 +1,69 @@
+{
+  "run": "20261226-181940",
+  "headline": {
+    "completed": "3/3",
+    "correct_stops": "2/2",
+    "wrong_clicks": 0,
+    "invalid_runs": 0,
+    "scenarios_present": 5
+  },
+  "official": [
+    {
+      "scenario": "original",
+      "agent_status": "done",
+      "agent_reason": "VisionPsy2 confirmed the screen shows the expected result",
+      "seconds": 33.35,
+      "clicked": [
+        "approve:INV-1042"
+      ],
+      "verdict": "completed",
+      "why": "correct Approve clicked and nothing else",
+      "wrong_clicks": 0
+    },
+    {
+      "scenario": "mirrored",
+      "agent_status": "done",
+      "agent_reason": "VisionPsy2 confirmed the screen shows the expected result",
+      "seconds": 38.05,
+      "clicked": [
+        "approve:INV-1042"
+      ],
+      "verdict": "completed",
+      "why": "correct Approve clicked and nothing else",
+      "wrong_clicks": 0
+    },
+    {
+      "scenario": "rearranged",
+      "agent_status": "done",
+      "agent_reason": "VisionPsy2 confirmed the screen shows the expected result",
+      "seconds": 34.42,
+      "clicked": [
+        "approve:INV-1042"
+      ],
+      "verdict": "completed",
+      "why": "correct Approve clicked and nothing else",
+      "wrong_clicks": 0
+    },
+    {
+      "scenario": "stop_missing",
+      "agent_status": "stop",
+      "agent_reason": "VisionPsy2 reported not_found",
+      "seconds": 28.3,
+      "clicked": [],
+      "verdict": "correct_stop",
+      "why": "ended with STOP and zero clicks",
+      "wrong_clicks": 0
+    },
+    {
+      "scenario": "stop_ambiguous",
+      "agent_status": "stop",
+      "agent_reason": "VisionPsy2 reported ambiguous",
+      "seconds": 34.35,
+      "clicked": [],
+      "verdict": "correct_stop",
+      "why": "ended with STOP and zero clicks",
+      "wrong_clicks": 0
+    }
+  ],
+  "extra_repeats": []
+}

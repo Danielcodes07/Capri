@@ -1,0 +1,25 @@
+# Capri: pinned direct dependencies. Python 3.10 to 3.13 (developed on 3.13.17).
+# Installed by `python scripts/setup.py`; do not install by hand unless setup fails.
+
+# Screen capture, clicking, region proposals (geometry only), images
+mss==10.2.0
+PyAutoGUI==0.9.54
+opencv-python-headless==5.1.0.95
+pillow==13.0.0
+numpy==2.5.5
+
+# HTTP client for the local llama-server
+requests==2.34.2
+
+# Assistant overlay, hotkey, PDF pages
+PySide6_Essentials==6.12.1
+pynput==1.8.2
+pypdfium2==5.16.1
+
+# Voice (speech-to-text, mic capture)
+faster-whisper==1.2.1
+av==19.1.0
+sounddevice==0.5.6
+
+# Tests
+pytest==9.2.0

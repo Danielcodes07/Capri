@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Capri project ---
+models/
+vendor/
+briefing/
+logs/
+runs/live/
+runs/_scratch/
+.benchmark_private/
+config/settings.json
+*.part

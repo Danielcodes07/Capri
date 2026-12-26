@@ -1,0 +1,154 @@
+"""The computer-use loop: look -> mark -> ask VisionPsy2 -> plan -> act -> look.
+
+STOP from VisionPsy2 always wins. A click that may already have happened is
+never retried. Every step leaves screenshots and raw answers in the run folder.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+from PIL import Image
+
+from core import config
+from core.actions import Executor
+from core.errors import CapriError, Code
+from core.logging_utils import RunLogger
+from core.marks import Box
+from core.perception import Perceiver
+from core.planner import PlannerState, enforce_stop
+from core.screen import Capture
+
+log = logging.getLogger("capri.agent")
+
+CLICK_ACTIONS = ("click", "double_click", "right_click")
+MIN_CHANGED_PERCENT = 0.05
+MAX_LOCAL_CHANGE_PERCENT = 25.0
+MAX_PRECLICK_DRIFT_PERCENT = 0.5
+Approver = Callable[[str, Box, Capture], bool]
+
+
+@dataclass
+class AgentConfig:
+    max_steps: int = config.AGENT_MAX_STEPS
+    timeout_s: float = config.AGENT_RUN_TIMEOUT_S
+
+
+@dataclass
+class AgentRun:
+    goal: str
+    perceiver: Perceiver
+    planner: object
+    executor: Executor
+    logger: RunLogger
+    capture_screen: Callable[[], Capture]
+    approve: Approver | None = None
+    settings: AgentConfig = field(default_factory=AgentConfig)
+    should_stop: Callable[[], bool] = lambda: False
+
+    def run(self) -> dict:
+        try:
+            return self._run()
+        except CapriError as error:
+            status = "interrupted" if error.code == Code.INTERRUPTED else "error"
+            log.warning("run ended: %s", error)
+            return self.logger.finish(status, error.user_message, seconds=self._seconds())
+        except Exception as error:
+            log.exception("agent crashed")
+            return self.logger.finish("error", f"agent crashed: {error!r}; nothing further was clicked", seconds=self._seconds())
+
+    _first_shot: float | None = None
+    _last_action: float | None = None
+
+    def _seconds(self) -> float | None:
+        if self._first_shot is None:
+            return None
+        end = self._last_action or time.monotonic()
+        return round(end - self._first_shot, 2)
+
+    def _look(self, step: int) -> Capture:
+        shot = self.capture_screen()
+        if self._first_shot is None:
+            self._first_shot = time.monotonic()
+        name = self.logger.image(f"step_{step:02d}_raw.png", shot.image)
+        self.logger.event("look", step=step, screenshot=name, size=shot.image.size, monitor=shot.monitor.__dict__)
+        return shot
+
+    def _run(self) -> dict:
+        target = self.planner.parse_goal(self.goal)
+        self.logger.event("goal", goal=self.goal, label=target.label, context=target.context, action=target.action,
+                          planner=getattr(self.planner, "name", "?"))
+        if not target.label:
+            return self.logger.finish("stop", "could not tell what to click from the goal", seconds=0)
+        state = PlannerState(goal=self.goal, target=target)
+        started = time.monotonic()
+        acted_box: Box | None = None
+        before: Image.Image | None = None
+        for step in range(1, self.settings.max_steps + 1):
+            if self.should_stop():
+                raise CapriError(Code.INTERRUPTED, "stop requested")
+            if time.monotonic() - started > self.settings.timeout_s:
+                self._last_action = time.monotonic()
+                return self.logger.finish("timeout", f"time cap of {self.settings.timeout_s:.0f}s reached", seconds=self._seconds())
+            shot = self._look(step)
+            if acted_box is None:
+                decision = self.perceiver.locate(shot.image, target, step)
+                state.vision = decision.report()
+                chosen_box = decision.box
+            else:
+                changed = _changed_percent(before, shot.image)
+                local_change = changed is not None and MIN_CHANGED_PERCENT <= changed <= MAX_LOCAL_CHANGE_PERCENT
+                effect = self.perceiver.effect_confirmed(shot.image, acted_box, target, step) if local_change else None
+                same_item = (self.perceiver.shows_context(shot.image, acted_box, target.context, step)
+                             if local_change and target.context else local_change)
+                state.vision = {"decision": "after_action", "screen_changed_percent": changed,
+                                "change_is_local": local_change, "same_item_still_shown": same_item,
+                                "visionpsy2_says_it_worked": effect,
+                                "effect_confirmed": effect is True and same_item is True}
+                self.logger.event("after_action", step=step, **state.vision)
+                chosen_box = None
+            planned = enforce_stop(state.vision, self.planner.next_action(state))
+            self.logger.event("plan", step=step, action=planned.action, target=planned.target, text=planned.text,
+                              reason=planned.reason, source=planned.source)
+            if planned.action == "stop":
+                self._last_action = time.monotonic()
+                return self.logger.finish("stop", planned.reason, vision=state.vision, steps=step, seconds=self._seconds())
+            if planned.action == "done":
+                return self.logger.finish("done", planned.reason, steps=step, seconds=self._seconds())
+            if planned.action in CLICK_ACTIONS:
+                if acted_box is not None or chosen_box is None:
+                    self._last_action = time.monotonic()
+                    return self.logger.finish("stop", "refused a second click (repeat protection)", steps=step, seconds=self._seconds())
+                if self.approve is not None and not self.approve(planned.action, chosen_box, shot):
+                    self._last_action = time.monotonic()
+                    return self.logger.finish("stop", "the user did not approve the action", steps=step, seconds=self._seconds())
+                fresh = self.capture_screen()
+                drift = _changed_percent(shot.image, fresh.image)
+                if drift is None or drift > MAX_PRECLICK_DRIFT_PERCENT:
+                    name = self.logger.image(f"step_{step:02d}_preclick.png", fresh.image)
+                    self.logger.event("stale_screen", step=step, changed_percent=drift, screenshot=name,
+                                      note="screen changed while VisionPsy2 was deciding; not clicking, looking again")
+                    state.history.append({"step": step, "action": "skipped_click_stale_screen"})
+                    continue
+                px, py = chosen_box.center
+                point = self.executor.perform(planned.action, fresh, px, py)
+                self._last_action = time.monotonic()
+                self.logger.event("act", step=step, action=planned.action, mark=planned.target, pixel=[px, py],
+                                  screen=None if point is None else [point.x, point.y], executor=self.executor.name)
+                state.history.append({"step": step, "action": planned.action, "mark": planned.target})
+                acted_box, before = chosen_box, shot.image
+                continue
+            self._last_action = time.monotonic()
+            return self.logger.finish("stop", f"action '{planned.action}' is not supported in this loop", steps=step, seconds=self._seconds())
+        return self.logger.finish("stop", f"step cap of {self.settings.max_steps} reached", seconds=self._seconds())
+
+
+def _changed_percent(before: Image.Image | None, after: Image.Image) -> float | None:
+    if before is None or before.size != after.size:
+        return None
+    a = np.asarray(before.convert("L").resize((320, 180)), dtype=np.int16)
+    b = np.asarray(after.convert("L").resize((320, 180)), dtype=np.int16)
+    return round(float((np.abs(a - b) > 12).mean() * 100), 3)
