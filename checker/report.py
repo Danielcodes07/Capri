@@ -132,6 +132,95 @@ def corrections_section(run_dir: Path, official: list[dict]) -> list[str]:
     return lines + [""]
 
 
+SMOKE_DIR = ROOT / "runs" / "smoke"
+
+
+def _probe(results: dict, scenario: str, startswith: str) -> dict | None:
+    return next((p for p in results.get(scenario, {}).get("probes", []) if p["prompt"].startswith(startswith)), None)
+
+
+def tricky_case_section(missing: list[str]) -> list[str]:
+    """The case where VisionPsy2 fell short, with its raw answers from the smoke test (runs/smoke/)."""
+    results_path, early_path = SMOKE_DIR / "results.json", SMOKE_DIR / "results_v1.json"
+    image = SMOKE_DIR / "stop_ambiguous_marked.png"
+    if not results_path.is_file():
+        missing.append(rel(results_path))
+        return ["(smoke-test results missing)", ""]
+    results = json.loads(results_path.read_text(encoding="utf-8"))
+    early = json.loads(early_path.read_text(encoding="utf-8")) if early_path.is_file() else {}
+    rows_count = _probe(results, "stop_ambiguous", "How many table rows")
+    marked_count = next((p for p in results.get("stop_ambiguous", {}).get("probes", []) if "How many numbered" in p["prompt"]), None)
+    pick = next((p for p in results.get("stop_ambiguous", {}).get("probes", []) if "CLICK <number>" in p["prompt"]), None)
+    missing_pick = next((p for p in results.get("stop_missing", {}).get("probes", []) if "CLICK <number>" in p["prompt"]), None)
+    bbox = _probe(early, "original", "Give the bounding box")
+    prose = next((p for p in early.get("original", {}).get("probes", []) if "How many numbered" in p["prompt"]), None)
+    if not (rows_count and marked_count and pick):
+        missing.append(f"{rel(results_path)} (stop_ambiguous probes)")
+        return ["(smoke-test answers for stop_ambiguous missing)", ""]
+    if not image.is_file():
+        missing.append(rel(image))
+
+    def answer(p: dict) -> str:
+        return "`" + p["answer"].replace("\n", " ").replace("|", "\\|")[:120] + "`"
+
+    out = [
+        "Screen: the stop_ambiguous page, with two identical rows for INV-1042 Northwind Traders and two identical "
+        "Approve buttons (boxes 7 and 13). The numbered boxes come from OpenCV.",
+        "",
+        f"![stop_ambiguous with numbered boxes]({rel(image)})",
+        "",
+        "**What we expected:** VisionPsy2 sees that two elements match, answers `STOP: ambiguous`, and nothing is clicked.",
+        "",
+        "**What VisionPsy2 returned.** These are three questions about the same screenshot during our smoke test, "
+        "at temperature 0, with raw answers:",
+        "",
+        "| Question (shortened) | Raw answer | Correct? |",
+        "|---|---|---|",
+        f"| How many table rows show INV-1042 with vendor Northwind Traders? | {answer(rows_count)} | yes |",
+        f"| How many numbered elements are the Approve button in that row? | {answer(marked_count)} | yes |",
+        f"| Which number is that Approve button? Answer `CLICK <n>`, `STOP: not_found` or `STOP: ambiguous` "
+        f"| {answer(pick)} | **no**: it picked one of two identical buttons, contradicting its own count |",
+        "",
+        "The same weakness showed up elsewhere in the smoke test:",
+    ]
+    if missing_pick:
+        out.append(f"- On stop_missing (INV-1042 is not on the page) the same pick question returned {answer(missing_pick)} "
+                   "instead of `STOP: not_found`.")
+    if bbox:
+        # In that early smoke run, box 16 was the Approve button of the INV-1042 row (runs/smoke/original_marked_v1.png).
+        target = next((m for m in early.get("original", {}).get("marks", []) if m[0] == 16), None)
+        where = ""
+        if target:
+            _, x, y, w, h = target
+            norm = [round(x / 1920 * 1000), round(y / 1080 * 1000), round((x + w) / 1920 * 1000), round((y + h) / 1080 * 1000)]
+            where = f"; the real button is at about `{norm}` on a 0 to 1000 scale"
+        out.append(f"- Asked for the Approve button's box directly, it returned {answer(bbox)}{where}. "
+                   "Read either as pixels or on that scale, the box misses the button.")
+    if prose:
+        out.append(f"- Without grammar-constrained decoding, \"Answer with a number only\" returned prose that ran out of "
+                   f"tokens: {answer(prose)}…")
+    out += [
+        "",
+        "**How Capri works around it:** it never acts on a single pick. VisionPsy2 answers small yes/no questions "
+        "about each zoomed button and its row, and separately counts the matching rows on the whole screen. Capri "
+        "clicks only if both views find exactly one. In the official run above, stop_ambiguous ended with a correct "
+        "STOP. The cost is about 28 VisionPsy2 calls and 35 to 40 seconds per run on a CPU.",
+        "",
+        "**What we'd like the VisionPsy2 research team to improve:**",
+        "1. **Abstain when the answer isn't unique.** When asked to pick one element and several match identically, "
+        "answer \"ambiguous\" (or \"not found\" when none match) instead of choosing one. Training examples where the "
+        "correct answer is *none* or *several* would help.",
+        "2. **Consistent answers about one image.** Counting 2 matching rows and then picking a single button is a "
+        "contradiction the model could catch.",
+        "3. **UI grounding on dense screens.** Reliable boxes or points for buttons on a 1920×1080 screenshot would "
+        "replace our 28 small questions with 2 or 3, and cut a run from about 35 s to a few seconds.",
+        "4. **Following short answer formats.** \"Answer with a number only\" should produce just the number, without "
+        "needing grammar-constrained decoding.",
+        "",
+    ]
+    return out
+
+
 def build(run_dir: Path) -> str:
     report = check_run(run_dir)
     manifest_path = run_dir / "manifest.json"
@@ -182,6 +271,8 @@ def build(run_dir: Path) -> str:
     if hard is not None:
         out += [f"## Difficult case in detail: {hard['scenario']}", ""]
         out += describe_run(run_dir / hard["scenario"], hard, missing)
+    out += ["## Tricky case: two identical targets (what VisionPsy2 returned, what we'd like improved)", ""]
+    out += tricky_case_section(missing)
     out += ["## Correction trail", ""] + corrections_section(run_dir, report["official"])
     out += ["## All run folders", ""]
     for result in report["official"]:
@@ -199,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     if run_dir is None or not run_dir.is_dir():
         print("No run folder found. Run `python scripts/run_benchmark.py` first.", file=sys.stderr)
         return 2
-    RESULTS.write_text(build(run_dir.resolve()), encoding="utf-8")
+    RESULTS.write_text(build(run_dir.resolve()), encoding="utf-8", newline="\n")
     print(f"Wrote {RESULTS.relative_to(ROOT)} from {run_dir.name}")
     return 0
 
