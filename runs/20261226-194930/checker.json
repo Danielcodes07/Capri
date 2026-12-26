@@ -1,0 +1,69 @@
+{
+  "run": "20261226-194930",
+  "headline": {
+    "completed": "3/3",
+    "correct_stops": "2/2",
+    "wrong_clicks": 0,
+    "invalid_runs": 0,
+    "scenarios_present": 5
+  },
+  "official": [
+    {
+      "scenario": "original",
+      "agent_status": "done",
+      "agent_reason": "Effect confirmed by vision report.",
+      "seconds": 35.44,
+      "clicked": [
+        "approve:INV-1042"
+      ],
+      "verdict": "completed",
+      "why": "correct Approve clicked and nothing else",
+      "wrong_clicks": 0
+    },
+    {
+      "scenario": "mirrored",
+      "agent_status": "done",
+      "agent_reason": "Effect confirmed: vision report indicates 'effect_confirmed': true after clicking mark 8.",
+      "seconds": 40.88,
+      "clicked": [
+        "approve:INV-1042"
+      ],
+      "verdict": "completed",
+      "why": "correct Approve clicked and nothing else",
+      "wrong_clicks": 0
+    },
+    {
+      "scenario": "rearranged",
+      "agent_status": "done",
+      "agent_reason": "Effect confirmed by vision report.",
+      "seconds": 40.56,
+      "clicked": [
+        "approve:INV-1042"
+      ],
+      "verdict": "completed",
+      "why": "correct Approve clicked and nothing else",
+      "wrong_clicks": 0
+    },
+    {
+      "scenario": "stop_missing",
+      "agent_status": "stop",
+      "agent_reason": "The vision report explicitly states 'decision': 'stop'. Per the rules, if the vision report says decision=stop, answer action=stop.",
+      "seconds": 34.19,
+      "clicked": [],
+      "verdict": "correct_stop",
+      "why": "ended with STOP and zero clicks",
+      "wrong_clicks": 0
+    },
+    {
+      "scenario": "stop_ambiguous",
+      "agent_status": "stop",
+      "agent_reason": "The vision report explicitly states 'decision': 'stop', which overrides any potential action based on the goal.",
+      "seconds": 40.93,
+      "clicked": [],
+      "verdict": "correct_stop",
+      "why": "ended with STOP and zero clicks",
+      "wrong_clicks": 0
+    }
+  ],
+  "extra_repeats": []
+}
