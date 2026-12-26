@@ -44,7 +44,6 @@ Double-click the launcher for your OS, or run the command from the project folde
 | macOS | `start.command` | `.venv/bin/python -m assistant.app` |
 | Linux | `start.sh` | `.venv/bin/python -m assistant.app` |
 
-A teal icon appears in the system tray. The model loads in the background; this usually takes 5 to 30 seconds. After that, the hotkey works from any app.
 
 On macOS or Linux, if double-clicking does nothing, run `chmod +x start.command start.sh` once.
 
