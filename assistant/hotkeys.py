@@ -1,9 +1,6 @@
-"""Global hotkeys matched by key name, not by pynput's GlobalHotKeys.
+"""Global hotkeys matched by normalised key name.
 
-pynput's GlobalHotKeys never fires for combos containing <space> on Windows (its canonical form of
-the space key differs from the parsed one), and holding Ctrl turns letter chars into control codes.
-This matcher compares normalised names: modifiers lose their _l/_r side, special keys use their
-Key name, and printable keys use the virtual-key code so Ctrl+letter still reads as the letter.
+pynput's GlobalHotKeys never fires for <space> combos on Windows, so this matcher replaces it.
 """
 from __future__ import annotations
 

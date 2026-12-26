@@ -21,10 +21,10 @@ FONT_PX = 15
 SMALL_PX = 12
 
 RADIUS = 18
-PILL_MAX_RADIUS = 84      # capsule ends: radius = half the panel height, capped once an answer makes it tall
-PILL_ROW_EDGE_PX = 14     # how far below the top edge the first row's corners sit (for side padding)
-INPUT_MAX_RADIUS = 22     # one line: a full pill; taller (multi-line) boxes keep this corner radius
-INPUT_SIDE_PAD = 12       # keeps the text clear of the pill's rounded ends
+PILL_MAX_RADIUS = 84      # capsule radius cap for tall panels
+PILL_ROW_EDGE_PX = 14     # first row's distance from the top edge (for side padding)
+INPUT_MAX_RADIUS = 22
+INPUT_SIDE_PAD = 12
 BORDER_PX = 2
 GLOW_PX = 3
 
@@ -44,10 +44,10 @@ SLIDE_PX = 18
 PULSE_MS = 2200
 THINK_CYCLE_MS = 1800
 RECAPTURE_SETTLE_MS = 180
-GLASS_FPS = 20            # the water moves slowly; 20 fps looks smooth
-GLASS_ACTIVE_S = 4.0      # the water keeps moving this long after the last stir (open, typing, hover, answer)
-GLASS_SETTLE_S = 2.5      # then slows to a stop over this long, and redraws stop (saves CPU)
-GLASS_CALM_RIPPLE = 0.45  # ripple strength left in the still water, as a fraction of full
+GLASS_FPS = 20
+GLASS_ACTIVE_S = 4.0      # water keeps moving this long after the last stir
+GLASS_SETTLE_S = 2.5      # then slows to a stop over this long
+GLASS_CALM_RIPPLE = 0.45  # ripple strength of still water (fraction of full)
 
 
 def pill_radius(panel_height: float) -> float:

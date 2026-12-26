@@ -23,12 +23,7 @@ MAX_RECORDING_S = 20.0
 
 
 class SpeechGate:
-    """Decides speech vs silence per block against the room's own noise floor.
-
-    A fixed threshold fails on laptop microphones: measured room noise here was 0.012 to 0.027 RMS,
-    above a typical fixed 0.015, so silence was never detected. The floor is a low percentile of
-    every block heard so far, so loud speech blocks barely move it.
-    """
+    """Decides speech vs silence per block against the room's noise floor (a low percentile of all blocks)."""
 
     def __init__(self):
         self.levels: list[float] = []

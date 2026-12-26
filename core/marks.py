@@ -193,12 +193,7 @@ MAX_ITEMS_PER_TILE = 25
 
 
 def propose_items(image: Image.Image, region: Box) -> list[Box]:
-    """Borderless items inside `region` (desktop icons with labels, flat toolbar icons).
-
-    The fallback for what propose_boxes misses: no outline needed. Edges are dilated so the glyphs of
-    a label merge into one blob and an icon merges with the label below it; each blob's bounding box
-    is a candidate. Geometry only, like propose_boxes. Returned in full-image coordinates.
-    """
+    """Borderless items inside `region` (icons with labels), as boxes in full-image coordinates."""
     piece = np.asarray(image.convert("RGB").crop((region.x, region.y, region.x + region.w, region.y + region.h)))
     gray = cv2.cvtColor(piece, cv2.COLOR_RGB2GRAY)
     edges = cv2.Canny(gray, 50, 150)

@@ -5,13 +5,10 @@ OpenCV only proposes boxes. Every judgement below is a question to VisionPsy2:
   2. Row check    for each label match, its row: "does this row show <context>?"
   3. Full count   the whole screenshot: "how many rows show <context>?"
   4. Verify       the chosen box, zoomed again: "does it show '<label>'?"
-The pick is the scan's single match. It clicks only when the scan finds exactly
-one match AND the independent full-screen count is 1. Zero and zero is STOP
-not_found; two or more on either side is STOP ambiguous; any other mismatch,
-or an answer that fails to parse after one stricter re-ask, is a STOP.
-
-Answers are grammar-constrained (yes/no, digits) so the model decides but
-cannot ramble; the smoke test showed unconstrained answers drift into prose.
+It clicks only when the scan finds exactly one match AND the full-screen count
+is 1. Zero and zero is STOP not_found; two or more on either side is STOP
+ambiguous; any other mismatch or unparseable answer is a STOP.
+Answers are grammar-constrained (yes/no, digits).
 """
 from __future__ import annotations
 
@@ -180,12 +177,7 @@ class Perceiver:
         return Decision("found", chosen_mark=matches[0], box=by_id[matches[0]].box, **common)
 
     def _tiled_scan(self, image: Image.Image, outlined: list[marks_mod.Mark], target: Target, step: int) -> Decision:
-        """Fallback for borderless items (desktop icons, flat toolbar icons) that no outline box caught.
-
-        VisionPsy2 first says which overlapping tiles show the label at all; only inside those does
-        OpenCV propose borderless blobs, which then go through the same label scan as normal marks.
-        STOP not_found is reported only if this retry also finds nothing.
-        """
+        """Fallback for borderless items: scan only the tiles VisionPsy2 says show the label."""
         hits: list[marks_mod.Box] = []
         for index, tile in enumerate(marks_mod.tiles(image.width, image.height, grid=TILE_GRID)):
             piece = marks_mod.crop(image, tile)
@@ -215,11 +207,7 @@ class Perceiver:
         return decision
 
     def _cross_check(self, image: Image.Image, scan: Decision, target: Target, step: int) -> Decision:
-        """Second, independent VisionPsy2 view: count the matching items on the whole screenshot.
-
-        The smoke test (runs/smoke/) showed this count is reliable while a pick on the
-        marked screenshot is not (it chose a button in the ambiguous layout).
-        """
+        """Second, independent VisionPsy2 view: count the matching items on the whole screenshot."""
         if target.context:
             prompt = f"How many rows or items on this screen show {target.context}? Answer with a number only."
             strict = f"Count the rows that show {target.context}. Reply with digits only, for example 0, 1 or 2."

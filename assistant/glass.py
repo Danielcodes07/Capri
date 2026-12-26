@@ -1,19 +1,6 @@
-"""Liquid glass: the screen behind the pop-up, bent the way light bends through moving water.
+"""Liquid glass: the screenshot behind the pop-up, refracted by moving water ripples and a curved rim.
 
-The app already takes a screenshot (with the pop-up hidden) every time the pop-up opens. That
-screenshot is the backdrop. Each frame, every pixel of the panel samples the backdrop at a shifted
-position:
-
-- ripples: travelling waves on a water surface. The shift follows the slope of the surface, so the
-  scene behind wobbles and drifts like the floor of a pool seen through moving water. Crests focus
-  light, so they are drawn slightly brighter (caustics);
-- rim: near the capsule edge the "glass" curves down, so the rim samples from outside the panel
-  and the scene behind bends around the edge;
-- tint: a dark Lagoon tint keeps text readable, lighter at the rim so the bending shows there.
-
-The backdrop is blurred, so the glass is rendered at half resolution and smoothly upscaled when
-drawn; that keeps a tall answer panel at about 5-10 ms a frame on a laptop CPU.
-Pure numpy/OpenCV, no Qt: popup code turns the result into an image.
+Rendered at half resolution with numpy/OpenCV (no Qt); the pop-up draws the result stretched.
 """
 from __future__ import annotations
 
@@ -26,14 +13,14 @@ import numpy as np
 from assistant import theme
 
 RIM_BAND_PX = 26          # width of the curved rim, logical px
-RIM_SHIFT_PX = 22         # at the very edge, the rim samples this far outside the panel
+RIM_SHIFT_PX = 22         # how far outside the panel the outermost rim samples
 RIPPLE_SHIFT_PX = 5.0     # strongest ripple bend
-BLUR_SIGMA_PX = 1.4       # light blur of the backdrop so it reads as "behind" the glass
+BLUR_SIGMA_PX = 1.4
 RENDER_SCALE = 0.5        # glass pixels per physical pixel
-CAUSTIC_GAIN = 0.10       # how much brighter the ripple crests are
-TINT_CORE = 0.66         # tint over the content area (keeps text readable)
-TINT_RIM = 0.30           # tint at the edge, where the bending should show
-FIELD_STEP = 4            # ripples are smooth: compute them on a coarse grid and upscale
+CAUSTIC_GAIN = 0.10       # extra brightness on ripple crests
+TINT_CORE = 0.66
+TINT_RIM = 0.30
+FIELD_STEP = 4            # ripple field grid step, upscaled after
 
 
 @dataclass(frozen=True)
