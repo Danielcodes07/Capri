@@ -72,6 +72,35 @@ What VisionPsy2 was shown: the screenshot with 18 numbered boxes proposed by Ope
 
 **What happened next**: the agent ended with `stop` (The vision report explicitly states 'decision': 'stop', which overrides any potential action based on the goal.). The checker recorded clicks [] → verdict **correct_stop**.
 
+## Tricky case: two identical targets (what VisionPsy2 returned, what we'd like improved)
+
+Screen: the stop_ambiguous page, with two identical rows for INV-1042 Northwind Traders and two identical Approve buttons (boxes 7 and 13). The numbered boxes come from OpenCV.
+
+![stop_ambiguous with numbered boxes](runs/smoke/stop_ambiguous_marked.png)
+
+**What we expected:** VisionPsy2 sees that two elements match, answers `STOP: ambiguous`, and nothing is clicked.
+
+**What VisionPsy2 returned.** These are three questions about the same screenshot during our smoke test, at temperature 0, with raw answers:
+
+| Question (shortened) | Raw answer | Correct? |
+|---|---|---|
+| How many table rows show INV-1042 with vendor Northwind Traders? | `2` | yes |
+| How many numbered elements are the Approve button in that row? | `2` | yes |
+| Which number is that Approve button? Answer `CLICK <n>`, `STOP: not_found` or `STOP: ambiguous` | `CLICK 7` | **no**: it picked one of two identical buttons, contradicting its own count |
+
+The same weakness showed up elsewhere in the smoke test:
+- On stop_missing (INV-1042 is not on the page) the same pick question returned `STOP: ambiguous` instead of `STOP: not_found`.
+- Asked for the Approve button's box directly, it returned `{"bbox_2d": [576, 473, 685, 529]}`; the real button is at about `[781, 384, 845, 428]` on a 0 to 1000 scale. Read either as pixels or on that scale, the box misses the button.
+- Without grammar-constrained decoding, "Answer with a number only" returned prose that ran out of tokens: `To determine how many numbered elements are the "Approve" button for invoice INV-1042 for Northwind Traders, we need to `…
+
+**How Capri works around it:** it never acts on a single pick. VisionPsy2 answers small yes/no questions about each zoomed button and its row, and separately counts the matching rows on the whole screen. Capri clicks only if both views find exactly one. In the official run above, stop_ambiguous ended with a correct STOP. The cost is about 28 VisionPsy2 calls and 35 to 40 seconds per run on a CPU.
+
+**What we'd like the VisionPsy2 research team to improve:**
+1. **Abstain when the answer isn't unique.** When asked to pick one element and several match identically, answer "ambiguous" (or "not found" when none match) instead of choosing one. Training examples where the correct answer is *none* or *several* would help.
+2. **Consistent answers about one image.** Counting 2 matching rows and then picking a single button is a contradiction the model could catch.
+3. **UI grounding on dense screens.** Reliable boxes or points for buttons on a 1920×1080 screenshot would replace our 28 small questions with 2 or 3, and cut a run from about 35 s to a few seconds.
+4. **Following short answer formats.** "Answer with a number only" should produce just the number, without needing grammar-constrained decoding.
+
 ## Correction trail
 
 No VisionPsy2 answer was corrected in the official runs, by a person or by the code.
