@@ -78,11 +78,14 @@ class AgentRun:
         return shot
 
     def _run(self) -> dict:
-        target = self.planner.parse_goal(self.goal)
-        self.logger.event("goal", goal=self.goal, label=target.label, context=target.context, action=target.action,
-                          planner=getattr(self.planner, "name", "?"))
-        if not target.label:
+        candidates = self.planner.goal_candidates(self.goal)
+        if not candidates:
+            self.logger.event("goal", goal=self.goal, label="", context="", action="", planner=getattr(self.planner, "name", "?"))
             return self.logger.finish("stop", "could not tell what to click from the goal", seconds=0)
+        target = candidates[0]
+        self.logger.event("goal", goal=self.goal, label=target.label, context=target.context, action=target.action,
+                          planner=getattr(self.planner, "name", "?"),
+                          alternatives=[{"label": c.label, "context": c.context, "action": c.action} for c in candidates[1:]])
         state = PlannerState(goal=self.goal, target=target)
         started = time.monotonic()
         acted_box: Box | None = None
@@ -95,7 +98,10 @@ class AgentRun:
                 return self.logger.finish("timeout", f"time cap of {self.settings.timeout_s:.0f}s reached", seconds=self._seconds())
             shot = self._look(step)
             if acted_box is None:
-                decision = self.perceiver.locate(shot.image, target, step)
+                decision = self.perceiver.locate(shot.image, target, step, alternatives=candidates[1:])
+                if decision.target is not None and decision.target != target:
+                    target = decision.target
+                    state.target = target
                 state.vision = decision.report()
                 chosen_box = decision.box
             elif target.action in ("double_click", "right_click"):

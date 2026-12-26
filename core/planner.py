@@ -81,6 +81,11 @@ def validate_action(raw: object, state: PlannerState) -> PlannedAction | None:
     if action in ("click", "double_click", "right_click"):
         if state.vision.get("decision") != "found" or target != chosen:
             return None
+    if state.vision.get("decision") == "after_action":
+        # VisionPsy2 already judged the effect; the plan must agree with it. (In testing the 2B model
+        # wrote "the click was successful" and still chose stop.)
+        if action != ("done" if state.vision.get("effect_confirmed") is True else "stop"):
+            return None
     text = raw.get("text") or ""
     reason = raw.get("reason") or ""
     if not isinstance(text, str) or not isinstance(reason, str):
@@ -93,6 +98,10 @@ class RuleBasedPlanner:
 
     def parse_goal(self, goal: str) -> Target:
         return parse_goal_rules(goal)
+
+    def goal_candidates(self, goal: str) -> list[Target]:
+        target = parse_goal_rules(goal)
+        return [target] if target.label else []
 
     def next_action(self, state: PlannerState) -> PlannedAction:
         vision = state.vision
@@ -114,7 +123,8 @@ SYSTEM_PROMPT = (
     "A vision model reports what is on screen. Decide the next action as JSON. Rules: "
     "if the vision report says decision=stop, answer action=stop. "
     "Only click the element number given as chosen_mark, and only if verified is true. "
-    "After an action, if effect_confirmed is true answer done, otherwise stop. Never repeat an action."
+    "After an action (decision=after_action): if effect_confirmed is true the task is finished, answer action=done "
+    "(not stop); if effect_confirmed is false answer action=stop. Never repeat an action."
 )
 
 ACTION_SCHEMA = {
@@ -180,6 +190,19 @@ class LlmPlanner:
             log.warning("planner goal parse failed: %s", error)
         self.fallbacks_used.append("parse_goal")
         return self.fallback.parse_goal(goal)
+
+    def goal_candidates(self, goal: str) -> list[Target]:
+        """Rules first, then the model's split if it names a different label.
+
+        The 2B model split 'Approve invoice INV-1042 for Northwind Traders' into the label
+        'Approve invoice', which no button shows. So its split is only a second candidate: the
+        agent tries it when VisionPsy2 finds no element with the rule-based label.
+        """
+        candidates = RuleBasedPlanner().goal_candidates(goal)
+        model_target = self.parse_goal(goal)
+        if model_target.label and all(model_target.label.lower() != c.label.lower() for c in candidates):
+            candidates.append(model_target)
+        return candidates
 
     def next_action(self, state: PlannerState) -> PlannedAction:
         user = json.dumps({"goal": state.goal, "history": state.history, "vision_report": state.vision})

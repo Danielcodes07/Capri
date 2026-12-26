@@ -15,7 +15,7 @@ cannot ramble; the smoke test showed unconstrained answers drift into prose.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, TypeVar
 
@@ -50,9 +50,11 @@ class Decision:
     full_pick: str | None = None
     vision_calls: int = 0
     used_tiling: bool = False
+    target: Target | None = None
 
     def report(self) -> dict:
         return {
+            "label_used": self.target.label if self.target else None,
             "decision": self.decision,
             "reason": self.reason,
             "chosen_mark": self.chosen_mark,
@@ -115,15 +117,26 @@ class Perceiver:
             parse_yes_no, step, max_tokens=2, grammar=GRAMMAR_YES_NO,
         )
 
-    def locate(self, image: Image.Image, target: Target, step: int) -> Decision:
+    def locate(self, image: Image.Image, target: Target, step: int, alternatives: Sequence[Target] = ()) -> Decision:
+        """Find the target. `alternatives` are other readings of the goal (the planner model's split),
+        tried in order only if no box shows the first label; the tiling fallback comes after them."""
         self.calls = 0
         boxes = marks_mod.propose_boxes(image)
         numbered = marks_mod.number_boxes(boxes)
         marked = marks_mod.draw_marks(image, numbered)
         self.log.image(f"step_{step:02d}_marked.png", marked)
         self.log.event("marks", step=step, count=len(numbered), boxes={m.id: m.box.as_tuple() for m in numbered})
+        primary = target
         decision = self._scan(image, numbered, target, step)
+        for alternative in alternatives:
+            if not (decision.reason == "not_found" and not decision.label_matches):
+                break
+            self.log.event("try_alternative_label", step=step, label=alternative.label, context=alternative.context)
+            candidate = self._scan(image, numbered, alternative, step)
+            if candidate.label_matches or candidate.reason == "invalid_answer":
+                decision, target = candidate, alternative
         if decision.reason == "not_found" and not decision.label_matches:
+            target = primary
             decision = self._tiled_scan(image, numbered, target, step)
         if decision.reason != "invalid_answer":
             decision = self._cross_check(image, decision, target, step)
@@ -136,6 +149,7 @@ class Perceiver:
                                     context_matches=decision.context_matches, full_count=decision.full_count,
                                     full_pick=decision.full_pick, used_tiling=decision.used_tiling)
         decision.vision_calls = self.calls
+        decision.target = target
         self.log.event("decision", step=step, **decision.report())
         return decision
 
