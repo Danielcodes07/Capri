@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QWidget
 
 from assistant import theme
 
-ICONS = ("plus", "send", "circle", "mic", "refresh", "close", "stop", "agent")
+ICONS = ("plus", "send", "circle", "mic", "refresh", "close", "stop", "agent", "copy", "check")
 
 
 class IconButton(QAbstractButton):
@@ -123,6 +123,21 @@ class IconButton(QAbstractButton):
         elif self.icon == "stop":
             p.setBrush(ink)
             p.drawRoundedRect(QRectF(c.x() - s * 0.65, c.y() - s * 0.65, s * 1.3, s * 1.3), 2, 2)
+        elif self.icon == "copy":
+            front = QRectF(c.x() - s * 0.35, c.y() - s * 0.45, s * 1.2, s * 1.4)
+            back = front.translated(-s * 0.55, -s * 0.5)
+            behind = QPainterPath()
+            behind.addRect(rect)
+            covered = QPainterPath()
+            covered.addRoundedRect(front.adjusted(-2, -2, 2, 2), 3, 3)
+            p.save()
+            p.setClipPath(behind.subtracted(covered))
+            p.drawRoundedRect(back, 2.5, 2.5)
+            p.restore()
+            p.drawRoundedRect(front, 2.5, 2.5)
+        elif self.icon == "check":
+            p.drawPolyline([QPointF(c.x() - s * 0.8, c.y() + s * 0.05), QPointF(c.x() - s * 0.2, c.y() + s * 0.65),
+                            QPointF(c.x() + s * 0.85, c.y() - s * 0.6)])
         elif self.icon == "agent":
             p.drawEllipse(QPointF(c.x(), c.y()), s * 0.9, s * 0.9)
             p.drawLine(QPointF(c.x(), c.y() - s * 0.9), QPointF(c.x(), c.y() - s * 1.3))
