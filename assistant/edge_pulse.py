@@ -1,13 +1,6 @@
-"""Edge pulse: Lagoon colours rolling around the screen edge like ocean waves when the pop-up opens.
+"""Edge pulse: Lagoon-coloured waves rolling around the screen edge when the pop-up opens.
 
-A band hugs the screen edge. Its inner edge is shaped by travelling sine waves running in opposite
-directions, so crests rise, meet and fall like a swell, and three layers (deep swell, mid wave,
-bright crest) give it depth. The colours drift along the edge, and the whole band rolls in and
-recedes like a tide.
-
-A separate transparent window that ignores mouse and keyboard input, sized to the usable area so
-it never draws over the taskbar, Dock or menu bar. It is always shown after the screenshot is taken
-and hidden before any recapture.
+A click-through window over the usable area, shown after the screenshot and hidden before any recapture.
 """
 from __future__ import annotations
 
@@ -20,9 +13,8 @@ from PySide6.QtWidgets import QWidget
 
 from assistant import theme
 
-SAMPLES = 360          # points around the edge (an even spacing by arc length)
-CORNER_RADIUS = 60     # rounds the band's path at the screen corners so the waves flow around them;
-                       # must exceed the deepest wave, or the inner edge folds over itself at a corner
+SAMPLES = 360          # points around the edge
+CORNER_RADIUS = 60     # must exceed the deepest wave, or the inner edge folds at the corners
 MAX_DEPTH_PX = CORNER_RADIUS - 6
 COLOR_DRIFT = 0.18     # turns of the colour gradient per second
 
@@ -33,7 +25,7 @@ class WaveLayer:
     amp_px: float       # wave height
     alpha: float
     waves: tuple[tuple[int, float, float, float], ...]  # (crests around the edge, speed in turns/s, weight, phase)
-    color: str | None = None  # a plain colour; None = the flowing Lagoon gradient (costs about twice as much to fill)
+    color: str | None = None  # None = the flowing Lagoon gradient
 
 
 LAYERS = (
@@ -52,7 +44,7 @@ def edge_samples(rect: QRectF, count: int = SAMPLES) -> list[tuple[QPointF, QPoi
     points = [path.pointAtPercent(i / count) for i in range(count)]
     samples = []
     for i, point in enumerate(points):
-        # Tangent from the neighbours: angleAtPercent jumps where the straight edges meet the corner arcs.
+        # angleAtPercent jumps at the corner arcs, so take the tangent from the neighbours.
         ahead, behind = points[(i + 1) % count], points[i - 1]
         tx, ty = ahead.x() - behind.x(), ahead.y() - behind.y()
         length = math.hypot(tx, ty) or 1.0

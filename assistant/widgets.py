@@ -157,11 +157,7 @@ class DragBar(QWidget):
 
 
 class PillField(QWidget):
-    """Draws the rounded box around a text field: a full pill for one line, rounded corners when taller.
-
-    The field itself is transparent; this frame paints the fill and the border (Lagoon teal while the
-    field has focus), so the corners are real curves and not a square box under a rounded border.
-    """
+    """Paints the pill around a transparent text field; the border turns teal while it has focus."""
 
     def __init__(self, field: QWidget, parent: QWidget | None = None):
         super().__init__(parent)
@@ -203,11 +199,7 @@ class PillField(QWidget):
 
 
 class GlowFrame(QWidget):
-    """The capsule-shaped liquid-glass panel with a Lagoon gradient border that flows while the model thinks.
-
-    `glass` (set by the pop-up) returns the refracted screen behind the panel, or None; without it the
-    panel falls back to a plain translucent fill.
-    """
+    """The capsule panel: liquid glass (or a plain fill when `glass` returns None) and a Lagoon border."""
 
     def __init__(self, parent: QWidget | None = None, translucent: bool = True):
         super().__init__(parent)
@@ -263,7 +255,7 @@ class GlowFrame(QWidget):
 
     @staticmethod
     def _paint_glass(p: QPainter, rect: QRectF, radius: float, image: QImage) -> None:
-        """The refracted backdrop, a soft sheen across the top and a bright rim like the lip of a glass."""
+        """The refracted backdrop, a top sheen and a bright rim."""
         shape = QPainterPath()
         shape.addRoundedRect(rect, radius, radius)
         p.save()

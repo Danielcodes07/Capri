@@ -1,10 +1,4 @@
-"""Bring a window to the foreground on Windows despite the foreground lock.
-
-Windows only lets the process that received the last input event take the foreground. A global
-hotkey seen through a low-level keyboard hook does not count, so a plain activateWindow() leaves
-the keyboard in the previous app while our pop-up looks focused. Attaching our input queue to the
-foreground thread for the duration of SetForegroundWindow is the documented way around it.
-"""
+"""Bring a window to the foreground on Windows despite the foreground lock (via AttachThreadInput)."""
 from __future__ import annotations
 
 import sys

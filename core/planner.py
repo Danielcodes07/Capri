@@ -82,8 +82,7 @@ def validate_action(raw: object, state: PlannerState) -> PlannedAction | None:
         if state.vision.get("decision") != "found" or target != chosen:
             return None
     if state.vision.get("decision") == "after_action":
-        # VisionPsy2 already judged the effect; the plan must agree with it. (In testing the 2B model
-        # wrote "the click was successful" and still chose stop.)
+        # VisionPsy2 already judged the effect; the plan must agree with it.
         if action != ("done" if state.vision.get("effect_confirmed") is True else "stop"):
             return None
     text = raw.get("text") or ""
@@ -192,12 +191,7 @@ class LlmPlanner:
         return self.fallback.parse_goal(goal)
 
     def goal_candidates(self, goal: str) -> list[Target]:
-        """Rules first, then the model's split if it names a different label.
-
-        The 2B model split 'Approve invoice INV-1042 for Northwind Traders' into the label
-        'Approve invoice', which no button shows. So its split is only a second candidate: the
-        agent tries it when VisionPsy2 finds no element with the rule-based label.
-        """
+        """Rules first, then the model's split if it names a different label (tried only if the first finds nothing)."""
         candidates = RuleBasedPlanner().goal_candidates(goal)
         model_target = self.parse_goal(goal)
         if model_target.label and all(model_target.label.lower() != c.label.lower() for c in candidates):
