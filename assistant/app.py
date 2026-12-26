@@ -1,0 +1,393 @@
+"""Capri assistant: tray icon, global hotkey, pop-up, and the VisionPsy2 server lifecycle.
+
+  python -m assistant.app          start (or, if already running, open the pop-up)
+  python -m assistant.app --show   open the pop-up right away (for desktops without a tray)
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import logging
+import sys
+from pathlib import Path
+
+from PIL import Image
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QImage, QLinearGradient, QPainter, QPixmap
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QSystemTrayIcon
+
+from agent.runner import Models
+from assistant import theme
+from assistant.edge_pulse import EdgePulse
+from assistant.popup import Popup
+from assistant.workers import AnswerWorker, AskContext, ModelStarter
+from core import settings as user_settings
+from core.errors import CapriError
+from core.logging_utils import setup_app_logging
+from core.screen import capture, is_wayland
+
+log = logging.getLogger("capri.assistant")
+INSTANCE_KEY = f"capri-assistant-{getpass.getuser()}"
+
+
+def pil_to_pixmap(image: Image.Image) -> QPixmap:
+    rgb = image.convert("RGB")
+    data = rgb.tobytes("raw", "RGB")
+    qimage = QImage(data, rgb.width, rgb.height, rgb.width * 3, QImage.Format_RGB888).copy()
+    return QPixmap.fromImage(qimage)
+
+
+def qimage_to_pil(qimage: QImage) -> Image.Image:
+    converted = qimage.convertToFormat(QImage.Format_RGB888)
+    width, height = converted.width(), converted.height()
+    raw = bytes(converted.constBits())[: converted.bytesPerLine() * height]
+    return Image.frombuffer("RGB", (width, height), raw, "raw", "RGB", converted.bytesPerLine(), 1).copy()
+
+
+def tray_icon() -> QIcon:
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.Antialiasing)
+    grad = QLinearGradient(0, 0, 64, 64)
+    for stop, color in zip((0.0, 0.5, 1.0), theme.GRADIENT):
+        grad.setColorAt(stop, QColor(color))
+    p.setBrush(grad)
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(4, 4, 56, 56)
+    p.setBrush(QColor(theme.PANEL_OPAQUE))
+    p.drawEllipse(20, 20, 24, 24)
+    p.end()
+    return QIcon(pixmap)
+
+
+class HotkeyBridge(QObject):
+    toggle = Signal()
+    stop = Signal()
+
+
+class Assistant(QObject):
+    def __init__(self, app: QApplication, show_now: bool):
+        super().__init__()
+        self.app = app
+        self.settings = user_settings.load()
+        self.models = Models(use_planner=True)
+        self.starter = ModelStarter(self.models)
+        self.starter.ready.connect(self._on_model_ready)
+        self.starter.failed.connect(self._on_model_failed)
+        self.model_error = ""
+        self.popup = Popup(translucent=True, animate=True)
+        self.pulse = EdgePulse()
+        self.context: AskContext | None = None
+        self.full_screen: Image.Image | None = None
+        self.worker: AnswerWorker | None = None
+        self.agent = None
+        self._wire_popup()
+        self.bridge = HotkeyBridge()
+        self.bridge.toggle.connect(self.toggle)
+        self.bridge.stop.connect(self.emergency_stop)
+        self.hotkeys = None
+        self.tray = None
+        self._setup_tray()
+        self._setup_hotkeys()
+        self.starter.start()
+        if show_now or self.tray is None:
+            QTimer.singleShot(300, self.open)
+
+    def _wire_popup(self) -> None:
+        p = self.popup
+        p.send_requested.connect(self.on_send)
+        p.closed.connect(self.close_popup)
+        p.escape_pressed.connect(self.on_escape)
+        p.refresh_requested.connect(self.refresh)
+        p.clear_selection_requested.connect(self.use_full_screen)
+        p.circle_requested.connect(self.start_selection)
+        p.mic_requested.connect(self.start_voice)
+        p.upload_requested.connect(self.pick_files)
+        p.files_dropped.connect(self.load_files)
+        p.image_pasted.connect(lambda img: self.use_images([qimage_to_pil(img)], "Using: pasted image"))
+        p.stop_requested.connect(self.emergency_stop)
+        p.approve_requested.connect(lambda: self.agent is not None and self.agent.approve_current())
+        p.position_saved.connect(lambda anchor: user_settings.save({"popup_position": list(anchor) if anchor else None}))
+        stored = self.settings.get("popup_position")
+        if isinstance(stored, list) and len(stored) == 2:
+            p.anchor = (int(stored[0]), int(stored[1]))
+
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            log.warning("no system tray; use the hotkey or `python -m assistant.app --show`")
+            return
+        self.tray = QSystemTrayIcon(tray_icon(), self.app)
+        self.tray.setToolTip("Capri: loading model…")
+        menu = QMenu()
+        menu.addAction("Open Capri", self.open)
+        self.pulse_action = QAction("Edge pulse when opening", menu, checkable=True)
+        self.pulse_action.setChecked(bool(self.settings.get("edge_pulse", True)))
+        self.pulse_action.toggled.connect(lambda on: user_settings.save({"edge_pulse": on}))
+        menu.addAction(self.pulse_action)
+        menu.addAction("Change hotkey…", self.change_hotkey)
+        menu.addAction("Reset pop-up position", self.popup.reset_position)
+        menu.addSeparator()
+        menu.addAction("Quit Capri", self.quit)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(lambda reason: self.toggle() if reason == QSystemTrayIcon.Trigger else None)
+        self.tray.show()
+
+    def _setup_hotkeys(self) -> None:
+        if self.hotkeys is not None:
+            self.hotkeys.stop()
+            self.hotkeys = None
+        if is_wayland():
+            self._notify("Wayland blocks global hotkeys. Use the tray icon, or log in with an X11 session.")
+            return
+        try:
+            from assistant.hotkeys import GlobalHotkeys
+
+            self.hotkeys = GlobalHotkeys({
+                self.settings["hotkey"]: self.bridge.toggle.emit,
+                self.settings["stop_hotkey"]: self.bridge.stop.emit,
+            })
+            self.hotkeys.start()
+            log.info("hotkeys registered: %s (open), %s (stop)", self.settings["hotkey"], self.settings["stop_hotkey"])
+        except Exception as error:
+            self.hotkeys = None
+            self._notify(f"Could not register the hotkey {self.settings['hotkey']} ({error}). Use the tray icon instead.")
+
+    def change_hotkey(self) -> None:
+        text, ok = QInputDialog.getText(None, "Capri hotkey", "Hotkey (pynput format, e.g. <ctrl>+<alt>+<space>):",
+                                        text=self.settings["hotkey"])
+        if ok and text.strip():
+            self.settings = user_settings.save({"hotkey": text.strip()})
+            self._setup_hotkeys()
+
+    def _notify(self, message: str) -> None:
+        log.warning(message)
+        if self.tray is not None:
+            self.tray.showMessage("Capri", message, QSystemTrayIcon.Warning, 6000)
+
+    def _on_model_ready(self) -> None:
+        if self.tray is not None:
+            self.tray.setToolTip(f"Capri: ready ({self.settings['hotkey']})")
+        self.popup.set_status("")
+
+    def _on_model_failed(self, message: str) -> None:
+        self.model_error = message
+        if self.tray is not None:
+            self.tray.setToolTip("Capri: model failed to start")
+        self.popup.set_status("Model failed to start", error=True)
+        self.popup.show_message(message)
+
+    def toggle(self) -> None:
+        if self.popup.isVisible():
+            self.close_popup()
+        else:
+            self.open()
+
+    def open(self) -> None:
+        if self.popup.isVisible():
+            self.popup._take_focus()
+            return
+        try:
+            shot = capture()
+            self.full_screen = shot.image
+            self.use_full_screen(refresh_view=False)
+        except CapriError as error:
+            self.full_screen = None
+            self.context = None
+            self.popup.set_context("Using: nothing (screen capture failed)", None, False)
+            self.popup.show_message(error.user_message)
+        if self.model_error:
+            self.popup.set_status("Model failed to start", error=True)
+        elif not self.starter.is_ready.is_set():
+            self.popup.set_status("Loading model…")
+        self.popup.open()
+        if self.settings.get("edge_pulse", True) and self.popup.animate:
+            self.pulse.play()
+
+    def close_popup(self) -> None:
+        if self.worker is not None:
+            self.worker.cancel()
+        self.pulse.stop()
+        self.popup.dismiss()
+
+    def on_escape(self) -> None:
+        if self.agent is not None and self.agent.is_running():
+            self.agent.handle_escape()
+        else:
+            self.close_popup()
+
+    def emergency_stop(self) -> None:
+        if self.agent is not None and self.agent.is_running():
+            self.agent.stop()
+            self.popup.set_status("Agent stopped", error=True)
+
+    def use_full_screen(self, refresh_view: bool = True) -> None:
+        if self.full_screen is None:
+            return
+        self.context = AskContext(kind="screen", label="Using: full screen", images=[self.full_screen])
+        self.popup.set_context(self.context.label, pil_to_pixmap(self.full_screen), False)
+
+    def use_images(self, images: list[Image.Image], label: str, note: str = "") -> None:
+        self.context = AskContext(kind="file", label=label, images=images, note=note)
+        self.popup.set_context(label, pil_to_pixmap(images[0]), True)
+
+    def recapture_then(self, after) -> None:
+        self.pulse.stop()
+
+        def grab() -> None:
+            try:
+                self.full_screen = capture().image
+                if self.context is None or self.context.kind == "screen":
+                    self.use_full_screen()
+            except CapriError as error:
+                self.popup.show_message(error.user_message)
+            self.popup.open()
+            after()
+
+        self.popup.dismiss(after=lambda: QTimer.singleShot(theme.RECAPTURE_SETTLE_MS, grab))
+
+    def refresh(self) -> None:
+        self.recapture_then(lambda: None)
+
+    def on_send(self, question: str) -> None:
+        if self.popup.agent_mode:
+            self.run_agent(question)
+            return
+        if self.model_error:
+            self.popup.show_message(self.model_error)
+            return
+        if self.context is None or self.context.kind == "screen":
+            self.recapture_then(lambda: self._ask(question))
+        else:
+            self._ask(question)
+
+    def _ask(self, question: str) -> None:
+        if self.context is None:
+            self.popup.show_message("There is no screenshot to look at. Press refresh to try again.")
+            return
+        if self.worker is not None:
+            self.worker.cancel()
+        self.popup.clear_input()
+        self.popup.start_answer()
+        self.popup.set_thinking(True)
+        if not self.starter.is_ready.is_set():
+            self.popup.set_status("Loading model… your question is queued")
+        self.worker = AnswerWorker(self.starter, self.context, question)
+        self.worker.chunk.connect(self.popup.append_answer)
+        self.worker.done.connect(self._answer_done)
+        self.worker.failed.connect(self._answer_failed)
+        self.worker.start()
+
+    def _answer_done(self) -> None:
+        self.popup.set_thinking(False)
+        self.popup.set_status("")
+
+    def _answer_failed(self, message: str) -> None:
+        self.popup.set_thinking(False)
+        self.popup.set_status("Could not answer", error=True)
+        self.popup.show_message(message)
+
+    def start_selection(self) -> None:
+        from assistant.select_overlay import SelectOverlay
+
+        if self.full_screen is None:
+            return
+        self.pulse.stop()
+        frozen = self.full_screen
+
+        def selected(crop: Image.Image | None) -> None:
+            self.popup.open()
+            if crop is None:
+                return
+            images = [crop] + ([frozen] if self.settings.get("send_full_screen_with_selection", True) else [])
+            note = "The first image is the area the user circled; the second is the whole screen for context." if len(images) > 1 else ""
+            self.context = AskContext(kind="selection", label="Using: selected area", images=images, note=note)
+            self.popup.set_context("Using: selected area", pil_to_pixmap(crop), True)
+
+        def show_overlay() -> None:
+            self.overlay = SelectOverlay(frozen, selected)
+            self.overlay.start()
+
+        self.popup.dismiss(after=show_overlay)
+
+    def start_voice(self) -> None:
+        from assistant.voice import VoiceController
+
+        if getattr(self, "voice", None) is None:
+            self.voice = VoiceController(self.popup)
+        self.voice.toggle()
+
+    def pick_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self.popup, "Add an image or document", str(Path.home()),
+                                                "Images and documents (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.pdf *.docx)")
+        if paths:
+            self.load_files(paths)
+
+    def load_files(self, paths: list[str]) -> None:
+        from assistant.files import FileError, load_for_question
+
+        try:
+            loaded = load_for_question([Path(p) for p in paths])
+        except FileError as error:
+            self.popup.show_message(str(error))
+            return
+        self.use_images(loaded.images, loaded.label, loaded.note)
+
+    def run_agent(self, goal: str) -> None:
+        from assistant.live_agent import LiveAgent
+
+        if self.agent is None:
+            self.agent = LiveAgent(self)
+        self.agent.start(goal)
+
+    def quit(self) -> None:
+        if self.agent is not None:
+            self.agent.stop()
+        if self.hotkeys is not None:
+            self.hotkeys.stop()
+        if self.worker is not None:
+            self.worker.cancel()
+        self.models.stop()
+        self.app.quit()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--show", action="store_true")
+    args = parser.parse_args()
+    setup_app_logging()
+    socket = QLocalSocket()
+    socket.connectToServer(INSTANCE_KEY)
+    if socket.waitForConnected(400):
+        socket.write(b"show")
+        socket.flush()
+        socket.waitForBytesWritten(400)
+        print("Capri is already running; opened its pop-up.")
+        return 0
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setApplicationName("Capri")
+    QLocalServer.removeServer(INSTANCE_KEY)
+    server = QLocalServer()
+    server.listen(INSTANCE_KEY)
+    assistant = Assistant(app, show_now=args.show)
+
+    def on_connection() -> None:
+        client = server.nextPendingConnection()
+        client.waitForReadyRead(300)
+        if bytes(client.readAll()).startswith(b"show"):
+            assistant.open()
+        client.disconnectFromServer()
+
+    server.newConnection.connect(on_connection)
+    if assistant.tray is None:
+        print("No system tray found. The pop-up opens now; reopen it with the hotkey or `python -m assistant.app --show`.")
+    try:
+        return app.exec()
+    finally:
+        assistant.models.stop()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

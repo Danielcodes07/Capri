@@ -26,6 +26,11 @@ log = logging.getLogger("capri.model_server")
 
 POLL_INTERVAL_S = 0.5
 STOP_GRACE_S = 5.0
+WATCHDOG_CODE = (
+    "import os, signal, sys\n"
+    "sys.stdin.buffer.read()\n"
+    "try:\n    os.kill(int(sys.argv[1]), signal.SIGTERM)\nexcept OSError:\n    pass\n"
+)
 
 
 @dataclass(frozen=True)
@@ -174,7 +179,21 @@ class ManagedServer:
             cwd=str(assets.PROJECT_ROOT),
         )
         self.started_by_us = True
+        self._start_watchdog()
         _register_for_cleanup(self)
+
+    def _start_watchdog(self) -> None:
+        """Stop the server even if this process is killed: the watchdog exits on pipe EOF."""
+        assert self.process is not None
+        try:
+            self.watchdog = subprocess.Popen(
+                [sys.executable, "-c", WATCHDOG_CODE, str(self.process.pid)],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+        except OSError:
+            log.warning("could not start the server watchdog; the server is still stopped on normal exit")
+            self.watchdog = None
 
     def _wait_until_ready(self, timeout: float) -> None:
         deadline = time.monotonic() + timeout
@@ -213,6 +232,9 @@ class ManagedServer:
     def stop(self) -> None:
         if not self.started_by_us or self.process is None:
             return
+        watchdog = getattr(self, "watchdog", None)
+        if watchdog is not None and watchdog.poll() is None:
+            watchdog.kill()
         if self.process.poll() is None:
             self.process.terminate()
             try:
