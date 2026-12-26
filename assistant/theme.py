@@ -21,6 +21,9 @@ FONT_PX = 15
 SMALL_PX = 12
 
 RADIUS = 18
+PILL_MAX_RADIUS = 84      # capsule ends: radius = half the panel height, capped once an answer makes it tall
+PILL_ROW_EDGE_PX = 14     # how far below the top edge the first row's corners sit (for side padding)
+INPUT_RADIUS = 19
 BORDER_PX = 2
 GLOW_PX = 3
 
@@ -37,9 +40,20 @@ THUMB_HEIGHT = 34
 OPEN_MS = 240
 CLOSE_MS = 160
 SLIDE_PX = 18
-PULSE_MS = 1350
+PULSE_MS = 2200
 THINK_CYCLE_MS = 1800
 RECAPTURE_SETTLE_MS = 180
+
+
+def pill_radius(panel_height: float) -> float:
+    return max(RADIUS, min(panel_height / 2, PILL_MAX_RADIUS))
+
+
+def pill_side_margin(radius: float) -> int:
+    """Horizontal padding that keeps the first and last rows inside the capsule's curved ends."""
+    depth = max(0.0, radius - PILL_ROW_EDGE_PX)
+    curve_inset = radius - (radius * radius - depth * depth) ** 0.5
+    return int(curve_inset) + 10
 
 
 def panel_rgba(alpha: float = PANEL_ALPHA) -> str:
@@ -58,8 +72,8 @@ def stylesheet(translucent: bool) -> str:
     #error {{ color: {DANGER}; font-size: {SMALL_PX + 1}px; }}
     QTextBrowser#answer {{ background: transparent; border: none; selection-background-color: {TEAL};
                            selection-color: {TEXT_ON_ACCENT}; }}
-    QPlainTextEdit#input {{ background: {PANEL_RAISED}; border: 1px solid {PANEL_BORDER}; border-radius: 12px;
-                            padding: 7px 10px; selection-background-color: {TEAL}; selection-color: {TEXT_ON_ACCENT}; }}
+    QPlainTextEdit#input {{ background: {PANEL_RAISED}; border: 1px solid {PANEL_BORDER}; border-radius: {INPUT_RADIUS}px;
+                            padding: 7px 14px; selection-background-color: {TEAL}; selection-color: {TEXT_ON_ACCENT}; }}
     QPlainTextEdit#input:focus {{ border: 1px solid {TEAL}; }}
     QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
     QScrollBar::handle:vertical {{ background: {PANEL_BORDER}; border-radius: 4px; min-height: 24px; }}

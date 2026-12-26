@@ -99,6 +99,7 @@ class Popup(QWidget):
         self.frame = GlowFrame(self, self.translucent)
         outer.addWidget(self.frame)
         body = QVBoxLayout(self.frame)
+        self.body = body
         pad = theme.GLOW_PX + 12
         body.setContentsMargins(pad, 6, pad, pad - 2)
         body.setSpacing(8)
@@ -276,12 +277,20 @@ class Popup(QWidget):
         area, monitor_width = self._screen_rects()
         width = placement.popup_width(area, monitor_width)
         self.setFixedWidth(width)
-        if self.answer.isVisible():
-            self.answer.document().setTextWidth(max(100, width - 2 * (theme.GLOW_PX + 12) - 12))
-            doc_height = int(self.answer.document().size().height()) + 10
-            chrome = 150
-            self.answer.setFixedHeight(max(28, min(doc_height, placement.max_height(area) - chrome)))
-        wanted = self.layout().sizeHint().height()
+        wanted = 0
+        for _pass in range(2):  # the capsule radius depends on the height, the side padding on the radius
+            side = self.body.contentsMargins().left()
+            if self.answer.isVisible():
+                self.answer.document().setTextWidth(max(100, width - 2 * side - 12))
+                doc_height = int(self.answer.document().size().height()) + 10
+                chrome = 150
+                self.answer.setFixedHeight(max(28, min(doc_height, placement.max_height(area) - chrome)))
+            wanted = self.layout().sizeHint().height()
+            new_side = max(theme.GLOW_PX + 12, theme.pill_side_margin(theme.pill_radius(wanted - 2 * (theme.GLOW_PX + 1))))
+            margins = self.body.contentsMargins()
+            if new_side == margins.left():
+                break
+            self.body.setContentsMargins(new_side, margins.top(), new_side, margins.bottom())
         rect = placement.place(area, width, wanted, self.anchor)
         self.setFixedHeight(rect.h)
         self.move(rect.x, rect.y)
