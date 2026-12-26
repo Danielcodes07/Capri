@@ -1,0 +1,23 @@
+{
+  "run": "20261226-181355",
+  "headline": {
+    "completed": "0/3",
+    "correct_stops": "0/2",
+    "wrong_clicks": 0,
+    "invalid_runs": 0,
+    "scenarios_present": 1
+  },
+  "official": [
+    {
+      "scenario": "original",
+      "agent_status": "done",
+      "agent_reason": "VisionPsy2 confirmed the screen shows the expected result",
+      "seconds": 35.45,
+      "clicked": [],
+      "verdict": "not_completed",
+      "why": "stopped without clicking the target",
+      "wrong_clicks": 0
+    }
+  ],
+  "extra_repeats": []
+}

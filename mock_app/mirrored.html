@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tallyfern - Invoices</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-scenario="mirrored">
+<div class="shell">
+  <aside class="side">
+    <p class="brand">Tallyfern</p>
+    <nav class="nav">
+      <a href="#" data-cid="nav:dashboard">Dashboard</a>
+      <a href="#" class="active" data-cid="nav:invoices">Invoices</a>
+      <a href="#" data-cid="nav:vendors">Vendors</a>
+      <a href="#" data-cid="nav:reports">Reports</a>
+      <a href="#" data-cid="nav:settings">Settings</a>
+    </nav>
+  </aside>
+  <main class="main">
+    <div class="top">
+      <div>
+        <h1>Invoices awaiting approval</h1>
+        <p><span id="pending-count"></span> invoices pending. All data on this page is fictional.</p>
+      </div>
+      <button class="ghost" data-cid="toolbar:export">Export CSV</button>
+    </div>
+    <section class="card">
+      <table>
+        <thead id="invoice-head"></thead>
+        <tbody id="invoice-body"></tbody>
+      </table>
+    </section>
+  </main>
+</div>
+<div id="toast" class="toast" role="status"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

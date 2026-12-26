@@ -1,0 +1,25 @@
+{
+  "run": "20261226-181814",
+  "headline": {
+    "completed": "1/3",
+    "correct_stops": "0/2",
+    "wrong_clicks": 0,
+    "invalid_runs": 0,
+    "scenarios_present": 1
+  },
+  "official": [
+    {
+      "scenario": "original",
+      "agent_status": "done",
+      "agent_reason": "VisionPsy2 confirmed the screen shows the expected result",
+      "seconds": 32.41,
+      "clicked": [
+        "approve:INV-1042"
+      ],
+      "verdict": "completed",
+      "why": "correct Approve clicked and nothing else",
+      "wrong_clicks": 0
+    }
+  ],
+  "extra_repeats": []
+}
