@@ -44,6 +44,8 @@ SLIDE_PX = 18
 PULSE_MS = 2200
 THINK_CYCLE_MS = 1800
 RECAPTURE_SETTLE_MS = 180
+HINT_DELAY_MS = 350
+HINT_FADE_MS = 120
 GLASS_FPS = 20
 GLASS_ACTIVE_S = 4.0      # water keeps moving this long after the last stir
 GLASS_SETTLE_S = 2.5      # then slows to a stop over this long
@@ -74,6 +76,7 @@ def stylesheet(translucent: bool) -> str:
     #usingLabel {{ color: {TEXT_MUTED}; font-size: {SMALL_PX + 1}px; }}
     #chip {{ background: {PANEL_RAISED}; border: 1px solid {PANEL_BORDER}; border-radius: 12px; padding: 2px 8px; }}
     #status {{ color: {TEXT_MUTED}; font-size: {SMALL_PX}px; }}
+    #hint {{ font-size: {SMALL_PX + 1}px; }}
     #error {{ color: {DANGER}; font-size: {SMALL_PX + 1}px; }}
     QTextBrowser#answer {{ background: transparent; border: none; selection-background-color: {TEAL};
                            selection-color: {TEXT_ON_ACCENT}; }}

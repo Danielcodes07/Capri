@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QConicalGradient, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QWidget
 
@@ -14,20 +14,37 @@ ICONS = ("plus", "send", "circle", "mic", "refresh", "close", "stop", "agent")
 
 
 class IconButton(QAbstractButton):
-    def __init__(self, icon: str, tooltip: str, parent: QWidget | None = None, accent: bool = False):
+    hovered = Signal(object, bool)  # (button, mouse is over it)
+
+    def __init__(self, icon: str, hint: str, parent: QWidget | None = None, accent: bool = False):
         super().__init__(parent)
         assert icon in ICONS
         self.icon = icon
         self.accent = accent
         self.active = False
         self.pulse = 0.0
-        self.setToolTip(tooltip)
-        self.setAccessibleName(tooltip)
+        self.set_hint(hint)
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedSize(theme.ICON_BUTTON, theme.ICON_BUTTON)
         self.setFocusPolicy(Qt.TabFocus)
         self._pulse_anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=1000, loopCount=-1)
         self._pulse_anim.valueChanged.connect(self._on_pulse)
+
+    def set_hint(self, hint: str) -> None:
+        self.hint = hint
+        self.setAccessibleName(hint)
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        self.hovered.emit(self, True)
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        self.hovered.emit(self, False)
+
+    def mousePressEvent(self, event) -> None:
+        self.hovered.emit(self, False)
+        super().mousePressEvent(event)
 
     def set_active(self, active: bool) -> None:
         self.active = active
@@ -111,6 +128,64 @@ class IconButton(QAbstractButton):
             p.drawLine(QPointF(c.x(), c.y() - s * 0.9), QPointF(c.x(), c.y() - s * 1.3))
             p.setBrush(ink)
             p.drawEllipse(QPointF(c.x(), c.y()), s * 0.28, s * 0.28)
+
+
+class HoverHint(QWidget):
+    """A small bubble that names the icon under the cursor, placed inside the pop-up next to it."""
+
+    PAD_X, PAD_Y = 10, 4
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.text = ""
+        self.opacity = 0.0
+        self.setObjectName("hint")  # font size comes from the theme stylesheet
+        self._anim = QVariantAnimation(self, duration=theme.HINT_FADE_MS)
+        self._anim.valueChanged.connect(self._on_fade)
+        self.hide()
+
+    def _on_fade(self, value: float) -> None:
+        self.opacity = value
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setOpacity(self.opacity)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(QColor(theme.PANEL_BORDER), 1))
+        p.setBrush(QColor(theme.PANEL_RAISED))
+        p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(self.rect().adjusted(self.PAD_X, self.PAD_Y, -self.PAD_X, -self.PAD_Y),
+                   Qt.AlignCenter | Qt.TextWordWrap, self.text)
+
+    def show_for(self, button: QWidget, side_margin: int) -> None:
+        frame = self.parentWidget()
+        self.text = getattr(button, "hint", "")
+        limit = max(80, frame.width() - 2 * side_margin)
+        text_rect = self.fontMetrics().boundingRect(0, 0, limit - 2 * self.PAD_X, 1000, Qt.TextWordWrap, self.text)
+        self.resize(text_rect.width() + 2 * self.PAD_X + 2, text_rect.height() + 2 * self.PAD_Y + 2)
+        top_left = button.mapTo(frame, QPoint(0, 0))
+        below = top_left.y() + button.height() / 2 < frame.height() / 2
+        y = top_left.y() + button.height() + 4 if below else top_left.y() - self.height() - 4
+        x = top_left.x() + (button.width() - self.width()) // 2
+        x = max(side_margin, min(x, frame.width() - side_margin - self.width()))
+        y = max(2, min(y, frame.height() - self.height() - 2))
+        was_visible = self.isVisible()
+        self.move(x, int(y))
+        self.raise_()
+        self.show()
+        self._anim.stop()
+        self._anim.setStartValue(self.opacity if was_visible else 0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.start()
+
+    def dismiss(self) -> None:
+        self._anim.stop()
+        self.opacity = 0.0
+        self.hide()
 
 
 class DragBar(QWidget):

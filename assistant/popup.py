@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPlainTextEdit, QSizePolicy,
 
 from assistant import placement, theme
 from assistant.glass import LiquidGlass, water_energy
-from assistant.widgets import DragBar, GlowFrame, IconButton, PillField
+from assistant.widgets import DragBar, GlowFrame, HoverHint, IconButton, PillField
 from assistant.win_focus import force_foreground
 
 INPUT_MAX_LINES = 5
@@ -163,6 +163,8 @@ class Popup(QWidget):
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
         self._glass_timer.stop()
+        self._hint_timer.stop()
+        self.hint.dismiss()
 
     def enterEvent(self, event) -> None:
         super().enterEvent(event)
@@ -185,7 +187,7 @@ class Popup(QWidget):
         self.drag.dragged.connect(self._on_drag)
         self.drag.drag_finished.connect(lambda: self.position_saved.emit(self.anchor))
         self.drag.reset_requested.connect(self.reset_position)
-        self.agent_btn = IconButton("agent", "Agent mode: let Capri click for you (asks before each action)", self.frame)
+        self.agent_btn = IconButton("agent", "Agent mode: Capri clicks for you, asking first", self.frame)
         self.agent_btn.clicked.connect(self._toggle_agent)
         self.refresh_btn = IconButton("refresh", "Take a new screenshot", self.frame)
         self.refresh_btn.clicked.connect(self.refresh_requested)
@@ -202,7 +204,7 @@ class Popup(QWidget):
         self.thumb.setFixedHeight(theme.THUMB_HEIGHT)
         self.using_label = QLabel("Using: full screen", self.frame)
         self.using_label.setObjectName("usingLabel")
-        self.clear_btn = IconButton("close", "Clear the selection and use the full screen", self.frame)
+        self.clear_btn = IconButton("close", "Use the full screen again", self.frame)
         self.clear_btn.setFixedSize(26, 26)
         self.clear_btn.clicked.connect(self.clear_selection_requested)
         self.clear_btn.hide()
@@ -239,7 +241,7 @@ class Popup(QWidget):
         policy.setRetainSizeWhenHidden(True)
         self.send_btn.setSizePolicy(policy)
         self.send_btn.hide()
-        self.circle_btn = IconButton("circle", "Circle part of the screen (optional)", self.frame)
+        self.circle_btn = IconButton("circle", "Circle part of the screen", self.frame)
         self.circle_btn.clicked.connect(self.circle_requested)
         self.mic_btn = IconButton("mic", "Speak your question", self.frame)
         self.mic_btn.clicked.connect(self.mic_requested)
@@ -249,6 +251,29 @@ class Popup(QWidget):
             row.addWidget(button, 0, Qt.AlignBottom)
         body.addLayout(row)
         self.input.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+        self.hint = HoverHint(self.frame)
+        self._hint_button: IconButton | None = None
+        self._hint_timer = QTimer(self)
+        self._hint_timer.setSingleShot(True)
+        self._hint_timer.setInterval(theme.HINT_DELAY_MS)
+        self._hint_timer.timeout.connect(self._show_hint)
+        for button in self.frame.findChildren(IconButton):
+            button.hovered.connect(self._on_icon_hover)
+
+    def _on_icon_hover(self, button: IconButton, inside: bool) -> None:
+        if inside:
+            self._hint_button = button
+            self._hint_timer.start()
+        elif button is self._hint_button:
+            self._hint_button = None
+            self._hint_timer.stop()
+            self.hint.dismiss()
+
+    def _show_hint(self) -> None:
+        button = self._hint_button
+        if button is not None and button.isVisible() and button.underMouse():
+            self.hint.show_for(button, self.body.contentsMargins().left())
 
     def _toggle_agent(self) -> None:
         self.agent_mode = not self.agent_mode
@@ -279,7 +304,7 @@ class Popup(QWidget):
     def set_agent_running(self, running: bool) -> None:
         self.agent_running = running
         self.send_btn.icon = "stop" if running else "send"
-        self.send_btn.setToolTip("Stop the agent (Esc)" if running else "Send (Enter)")
+        self.send_btn.set_hint("Stop the agent (Esc)" if running else "Send (Enter)")
         self.send_btn.setVisible(running or bool(self.input.toPlainText().strip()))
         self.send_btn.update()
 
