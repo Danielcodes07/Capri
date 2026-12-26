@@ -11,6 +11,7 @@ DEFAULTS: dict[str, Any] = {
     "hotkey": "<ctrl>+<shift>+<space>",
     "stop_hotkey": "<ctrl>+<alt>+<esc>",
     "edge_pulse": True,
+    "liquid_glass": True,
     "popup_position": None,
     "agent_confirm": "every_step",
     "agent_save_screenshots": True,

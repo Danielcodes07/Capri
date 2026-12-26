@@ -117,6 +117,7 @@ class LiveAgent:
         self.highlight = Highlight()
         self.thread: AgentThread | None = None
         self._ui_hidden = threading.Event()
+        self._backdrop = None  # latest UI-free screenshot, shown through the pop-up's liquid glass
         self._decision = threading.Event()
         self._approved = False
         self.awaiting = False
@@ -162,7 +163,9 @@ class LiveAgent:
         self.bridge.hide_ui.emit()
         self._ui_hidden.wait(3)
         try:
-            return capture()
+            shot = capture()
+            self._backdrop = shot.image
+            return shot
         finally:
             self.bridge.show_ui.emit()
 
@@ -173,6 +176,9 @@ class LiveAgent:
         QTimer.singleShot(theme.RECAPTURE_SETTLE_MS, self._ui_hidden.set)
 
     def _show_ui(self) -> None:
+        backdrop, self._backdrop = self._backdrop, None
+        if backdrop is not None:
+            self.popup.set_backdrop(backdrop)
         if self.is_running():
             self.popup.setWindowOpacity(1.0)
             self.popup.show()

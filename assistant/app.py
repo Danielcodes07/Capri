@@ -78,6 +78,7 @@ class Assistant(QObject):
         self.starter.failed.connect(self._on_model_failed)
         self.model_error = ""
         self.popup = Popup(translucent=True, animate=True)
+        self.popup.glass_enabled = bool(self.settings.get("liquid_glass", True))
         self.pulse = EdgePulse()
         self.context: AskContext | None = None
         self.full_screen: Image.Image | None = None
@@ -192,8 +193,10 @@ class Assistant(QObject):
             shot = capture()
             self.full_screen = shot.image
             self.use_full_screen(refresh_view=False)
+            self.popup.set_backdrop(shot.image)
         except CapriError as error:
             self.full_screen = None
+            self.popup.set_backdrop(None)
             self.context = None
             self.popup.set_context("Using: nothing (screen capture failed)", None, False)
             self.popup.show_message(error.user_message)
@@ -238,6 +241,7 @@ class Assistant(QObject):
         def grab() -> None:
             try:
                 self.full_screen = capture().image
+                self.popup.set_backdrop(self.full_screen)
                 if self.context is None or self.context.kind == "screen":
                     self.use_full_screen()
             except CapriError as error:

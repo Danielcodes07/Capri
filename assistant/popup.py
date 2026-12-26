@@ -1,16 +1,19 @@
-"""The Gemini-style pop-up: frameless, always on top, Lagoon glow, bottom-centre, grows upward.
+"""The Gemini-style pop-up: a liquid-glass capsule, always on top, Lagoon glow, bottom-centre, grows upward.
 
 This is the view. assistant/app.py decides what each button does.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import (QEasingCurve, QParallelAnimationGroup, QPoint, QPropertyAnimation, QRect, Qt, QTimer,
-                            Signal)
+import numpy as np
+from PIL import Image
+from PySide6.QtCore import (QElapsedTimer, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF, QPropertyAnimation,
+                            QRect, QRectF, Qt, QTimer, Signal)
 from PySide6.QtGui import QCursor, QGuiApplication, QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPlainTextEdit, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget)
 
 from assistant import placement, theme
-from assistant.widgets import DragBar, GlowFrame, IconButton
+from assistant.glass import LiquidGlass, water_energy
+from assistant.widgets import DragBar, GlowFrame, IconButton, PillField
 from assistant.win_focus import force_foreground
 
 INPUT_MAX_LINES = 5
@@ -92,6 +95,78 @@ class Popup(QWidget):
         self.setStyleSheet(theme.stylesheet(translucent))
         self._build()
         self._anim: QParallelAnimationGroup | None = None
+        self.glass = LiquidGlass()
+        self.glass_enabled = True
+        self._glass_origin = QPointF()
+        self._glass_pixels: np.ndarray | None = None
+        self._clock = QElapsedTimer()
+        self._clock.start()
+        self._water_time = 0.0      # ripple time; only advances while the water moves
+        self._water_energy = 0.0    # 1 = stirred, 0 = still
+        self._stirred_at = 0.0
+        self._last_tick = 0.0
+        self._glass_timer = QTimer(self)
+        self._glass_timer.setInterval(1000 // theme.GLASS_FPS)
+        self._glass_timer.timeout.connect(self._water_tick)
+        self.frame.glass = self._glass_image
+        self.input.textChanged.connect(self.stir)
+
+    def set_backdrop(self, image: Image.Image | None) -> None:
+        """The screenshot taken while the pop-up was hidden: what the liquid glass shows, bent."""
+        if image is None or not (self.glass_enabled and self.translucent):
+            self.glass.set_backdrop(None)
+            self._glass_timer.stop()
+            return
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        geo = screen.geometry()
+        self._glass_origin = QPointF(geo.topLeft())
+        self.glass.set_backdrop(np.asarray(image.convert("RGB")), image.width / max(1, geo.width()))
+        self.stir()
+
+    def stir(self) -> None:
+        """Set the water moving (opening, typing, hovering, dragging, an answer arriving)."""
+        now = self._clock.elapsed() / 1000
+        self._stirred_at = now
+        if self.glass.ready and self.isVisible() and not self._glass_timer.isActive():
+            self._last_tick = now
+            self._glass_timer.start()
+
+    def _water_tick(self) -> None:
+        now = self._clock.elapsed() / 1000
+        energy = water_energy(now - self._stirred_at, theme.GLASS_ACTIVE_S, theme.GLASS_SETTLE_S)
+        if self.frame.thinking:
+            energy, self._stirred_at = 1.0, now
+        self._water_time += (now - self._last_tick) * energy
+        self._last_tick = now
+        self._water_energy = energy
+        self.frame.update()
+        if energy <= 0.0:
+            self._glass_timer.stop()  # still water: nothing changes until the next stir
+
+    def _glass_image(self, rect: QRectF, radius: float) -> QImage | None:
+        if not self.glass.ready:
+            return None
+        corner = self.frame.mapToGlobal(rect.topLeft()) - self._glass_origin
+        strength = theme.GLASS_CALM_RIPPLE + (1 - theme.GLASS_CALM_RIPPLE) * self._water_energy
+        pixels = self.glass.render(corner.x(), corner.y(), rect.width(), rect.height(), radius,
+                                   self._water_time, strength)
+        if pixels is None:
+            return None
+        self._glass_pixels = pixels  # the QImage below borrows this buffer
+        h, w = pixels.shape[:2]
+        return QImage(pixels.data, w, h, 3 * w, QImage.Format_RGB888)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.stir()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._glass_timer.stop()
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        self.stir()
 
     def _build(self) -> None:
         outer = QVBoxLayout(self)
@@ -153,6 +228,7 @@ class Popup(QWidget):
         self.plus_btn = IconButton("plus", "Add an image or document", self.frame)
         self.plus_btn.clicked.connect(self.upload_requested)
         self.input = InputBox(self.frame)
+        self.input_shell = PillField(self.input, self.frame)
         self.input.submitted.connect(self._submit)
         self.input.image_pasted.connect(self.image_pasted)
         self.input.files_dropped.connect(self.files_dropped)
@@ -168,7 +244,7 @@ class Popup(QWidget):
         self.mic_btn = IconButton("mic", "Speak your question", self.frame)
         self.mic_btn.clicked.connect(self.mic_requested)
         row.addWidget(self.plus_btn, 0, Qt.AlignBottom)
-        row.addWidget(self.input, 1)
+        row.addWidget(self.input_shell, 1)
         for button in (self.send_btn, self.circle_btn, self.mic_btn):
             row.addWidget(button, 0, Qt.AlignBottom)
         body.addLayout(row)
@@ -230,21 +306,25 @@ class Popup(QWidget):
         self.answer.setMarkdown(text)
         self.answer.show()
         self.relayout()
+        self.stir()
 
     def start_answer(self) -> None:
         self._answer_text = ""
         self.answer.clear()
         self.answer.show()
         self.relayout()
+        self.stir()
 
     def append_answer(self, piece: str) -> None:
         self._answer_text += piece
         self.answer.setMarkdown(self._answer_text)
         self.answer.verticalScrollBar().setValue(self.answer.verticalScrollBar().maximum())
         self.relayout()
+        self.stir()
 
     def set_thinking(self, thinking: bool) -> None:
         self.frame.set_thinking(thinking)
+        self.stir()
 
     def clear_input(self) -> None:
         self.input.clear()
@@ -299,6 +379,7 @@ class Popup(QWidget):
         geo = self.geometry()
         self.anchor = (geo.x() + int(delta.x()), geo.bottom() + 1 + int(delta.y()))
         self.relayout()
+        self.stir()
 
     def reset_position(self) -> None:
         self.anchor = None
