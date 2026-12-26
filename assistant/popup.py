@@ -17,6 +17,8 @@ from assistant.widgets import DragBar, GlowFrame, HoverHint, IconButton, PillFie
 from assistant.win_focus import force_foreground
 
 INPUT_MAX_LINES = 5
+ANSWER_MIN_HEIGHT = 28
+COPY_FEEDBACK_MS = 1500
 
 
 class InputBox(QPlainTextEdit):
@@ -225,6 +227,17 @@ class Popup(QWidget):
         body.addWidget(self.answer, 1)
         self._answer_text = ""
         self._awaiting_answer = False  # "Thinking…" is shown until the first answer text arrives
+        self._is_reply = False         # the answer area holds a model answer (not a status message)
+
+        copy_row = QHBoxLayout()
+        copy_row.setContentsMargins(0, 0, 0, 0)
+        self.copy_btn = IconButton("copy", "Copy the answer", self.frame)
+        self.copy_btn.setFixedSize(32, 32)
+        self.copy_btn.clicked.connect(self._copy_answer)
+        self.copy_btn.hide()
+        copy_row.addWidget(self.copy_btn)
+        copy_row.addStretch(1)
+        body.addLayout(copy_row)
 
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -329,6 +342,8 @@ class Popup(QWidget):
 
     def show_message(self, text: str) -> None:
         self._awaiting_answer = False
+        self._is_reply = False
+        self._set_copy_visible(False)
         self._answer_text = text
         self.answer.setMarkdown(text)
         self.answer.show()
@@ -338,6 +353,8 @@ class Popup(QWidget):
     def start_answer(self) -> None:
         self._answer_text = ""
         self._awaiting_answer = True
+        self._is_reply = True
+        self._set_copy_visible(False)
         self.answer.setHtml(f'<span style="color: {theme.TEXT_MUTED};">Thinking…</span>')
         self.answer.show()
         self.relayout()
@@ -357,7 +374,31 @@ class Popup(QWidget):
             self._awaiting_answer = False
             self.answer.clear()
             self.relayout()
+        if not thinking and self._is_reply and self._answer_text.strip():
+            self._set_copy_visible(True)
         self.stir()
+
+    def _set_copy_visible(self, visible: bool) -> None:
+        self._reset_copy()
+        if self.copy_btn.isVisibleTo(self) != visible:
+            self.copy_btn.setVisible(visible)
+            self.relayout()
+
+    def _copy_answer(self) -> None:
+        QGuiApplication.clipboard().setText(self.answer.toPlainText().strip())
+        self.copy_btn.icon = "check"
+        self.copy_btn.set_hint("Copied")
+        self.copy_btn.update()
+        self.hint.show_for(self.copy_btn, self.body.contentsMargins().left())
+        QTimer.singleShot(COPY_FEEDBACK_MS, self._reset_copy)
+
+    def _reset_copy(self) -> None:
+        if self.copy_btn.icon == "check":
+            self.copy_btn.icon = "copy"
+            self.copy_btn.set_hint("Copy the answer")
+            self.copy_btn.update()
+            if self.hint.text == "Copied":
+                self.hint.dismiss()
 
     def clear_input(self) -> None:
         self.input.clear()
@@ -393,12 +434,14 @@ class Popup(QWidget):
         wanted = 0
         for _pass in range(2):  # the capsule radius depends on the height, the side padding on the radius
             side = self.body.contentsMargins().left()
-            if self.answer.isVisible():
+            if self.answer.isVisibleTo(self):
                 self.answer.document().setTextWidth(max(100, width - 2 * side - 12))
                 doc_height = int(self.answer.document().size().height()) + 10
-                chrome = 150
-                self.answer.setFixedHeight(max(28, min(doc_height, placement.max_height(area) - chrome)))
-            wanted = self.layout().sizeHint().height()
+                self.answer.setFixedHeight(ANSWER_MIN_HEIGHT)
+                chrome = self.body.sizeHint().height() - ANSWER_MIN_HEIGHT  # everything except the answer
+                room = placement.max_height(area) - chrome
+                self.answer.setFixedHeight(max(ANSWER_MIN_HEIGHT, min(doc_height, room)))
+            wanted = self.body.sizeHint().height()
             new_side = max(theme.GLOW_PX + 12, theme.pill_side_margin(theme.pill_radius(wanted - 2 * (theme.GLOW_PX + 1))))
             margins = self.body.contentsMargins()
             if new_side == margins.left():
