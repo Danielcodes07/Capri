@@ -57,7 +57,9 @@ On macOS or Linux, if double-clicking does nothing, run `chmod +x start.command 
 
 **Images and PDFs.** Click **+**, drag a file onto the pop-up, or paste an image with Ctrl+V. For a PDF, Capri reads the first 3 pages.
 
-**Agent mode.** Click the agent button at the top right of the pop-up and type a goal, for example `Approve invoice INV-1042 for Northwind Traders`.
+**Agent mode.** Click the agent button at the top right of the pop-up and type a goal, for example `Approve invoice INV-1042 for Northwind Traders`, `Open Word` or `Click the Submit button`. Everyday phrasing works too ("can you open the Word app for me?", "open my browser"); it works best when the request includes the text shown on or under the item.
+- It can click, double-click and right-click, and chain up to 4 steps (`Open File Explorer, then click Downloads`).
+- It can't type, press keys, scroll or drag yet. If you ask for one of those, it says so and suggests what it can do instead.
 - Capri outlines the element it plans to click and waits for you: **Enter** approves, **Esc** cancels.
 - If you don't answer within 30 seconds, nothing is clicked.
 - It stops instead of guessing when the target is missing or appears more than once.

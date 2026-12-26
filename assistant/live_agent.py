@@ -23,6 +23,7 @@ from agent.runner import run_goal
 from assistant import theme
 from core import config
 from core.actions import RealExecutor
+from core.intent import assess
 from core.marks import Box
 from core.screen import Capture, capture
 
@@ -34,6 +35,8 @@ RISKY_WORDS = re.compile(
     r"personal|credit|card|sign out|log out)\b", re.IGNORECASE)
 LIVE_MAX_STEPS = 6
 LIVE_TIMEOUT_S = 300
+STEP_PAUSE_S = 1.0
+MAX_LABEL_IN_MESSAGE = 40
 
 
 def is_risky(goal: str) -> bool:
@@ -73,34 +76,48 @@ class UiBridge(QObject):
     hide_ui = Signal()
     show_ui = Signal()
     ask_approval = Signal(str, object, object)
+    progress = Signal(str)
     finished = Signal(dict)
 
 
 class AgentThread(QThread):
-    def __init__(self, live: "LiveAgent", goal: str):
+    def __init__(self, live: "LiveAgent", steps: list[str]):
         super().__init__()
         self.live = live
-        self.goal = goal
+        self.steps = steps
 
     def run(self) -> None:
         live = self.live
         if not live.assistant.starter.is_ready.wait(600):
             live.bridge.finished.emit({"status": "error", "reason": "the model did not finish loading"})
             return
-        folder = config.RUNS_DIR / "live" / time.strftime("%Y%m%d-%H%M%S")
         try:
             executor = RealExecutor()
         except Exception as error:
             live.bridge.finished.emit({"status": "error", "reason": f"cannot control the mouse: {error}"})
             return
-        outcome = run_goal(
-            self.goal, folder, live.assistant.models, executor,
-            capture_screen=live.capture_without_ui, approve=live.approve,
-            should_stop=live.stop_flag.is_set,
-            save_images=bool(live.assistant.settings.get("agent_save_screenshots", True)),
-            settings=AgentConfig(max_steps=LIVE_MAX_STEPS, timeout_s=LIVE_TIMEOUT_S),
-        )
-        outcome["folder"] = str(folder)
+        run_folder = time.strftime("%Y%m%d-%H%M%S")
+        total = len(self.steps)
+        outcome: dict = {}
+        for index, step in enumerate(self.steps, start=1):
+            if live.stop_flag.is_set():
+                outcome = {"status": "interrupted"}
+                break
+            if index > 1:
+                time.sleep(STEP_PAUSE_S)  # let a menu or window finish appearing before looking again
+                live.bridge.progress.emit(f"**Agent:** step {index} of {total}: {step}\n\nLooking at the screen…")
+            folder = config.RUNS_DIR / "live" / (run_folder if total == 1 else f"{run_folder}-step{index}")
+            outcome = run_goal(
+                step, folder, live.assistant.models, executor,
+                capture_screen=live.capture_without_ui, approve=live.approve,
+                should_stop=live.stop_flag.is_set,
+                save_images=bool(live.assistant.settings.get("agent_save_screenshots", True)),
+                settings=AgentConfig(max_steps=LIVE_MAX_STEPS, timeout_s=LIVE_TIMEOUT_S),
+            )
+            outcome["folder"] = str(folder)
+            if outcome.get("status") != "done":
+                break
+        outcome.update(step_index=index, step_total=total, step_goal=step)
         live.bridge.finished.emit(outcome)
 
 
@@ -113,6 +130,7 @@ class LiveAgent:
         self.bridge.hide_ui.connect(self._hide_ui)
         self.bridge.show_ui.connect(self._show_ui)
         self.bridge.ask_approval.connect(self._show_approval)
+        self.bridge.progress.connect(self._progress)
         self.bridge.finished.connect(self._finished)
         self.highlight = Highlight()
         self.thread: AgentThread | None = None
@@ -129,14 +147,21 @@ class LiveAgent:
     def start(self, goal: str) -> None:
         if self.is_running():
             return
+        assessment = assess(goal)
+        self.popup.clear_input()
+        if not assessment.supported:
+            self.popup.show_message(assessment.text())
+            return
         self.stop_flag.clear()
         self.risky_goal = is_risky(goal)
-        self.popup.clear_input()
         self.popup.set_agent_running(True)
         self.popup.set_thinking(True)
-        self.popup.show_message(f"**Agent:** {goal}\n\nLooking at the screen…"
+        steps = assessment.steps
+        heading = (f"**Agent:** {goal}" if len(steps) == 1
+                   else f"**Agent:** {len(steps)} steps. Step 1: {steps[0]}")
+        self.popup.show_message(heading + "\n\nLooking at the screen…"
                                 + ("\n\nThis looks like a risky task, so every action needs your approval." if self.risky_goal else ""))
-        self.thread = AgentThread(self, goal)
+        self.thread = AgentThread(self, steps)
         self.thread.start()
 
     def stop(self) -> None:
@@ -208,6 +233,10 @@ class LiveAgent:
         self.popup.show()
         self.popup._take_focus()
 
+    def _progress(self, text: str) -> None:
+        self.popup.set_thinking(True)
+        self.popup.show_message(text)
+
     def _finished(self, outcome: dict) -> None:
         self.awaiting = False
         self.highlight.hide()
@@ -219,18 +248,31 @@ class LiveAgent:
 
 def outcome_message(outcome: dict) -> str:
     """A short, plain summary of how an agent run ended."""
+    index, total = outcome.get("step_index", 1), outcome.get("step_total", 1)
+    message = _step_message(outcome, first_step=index == 1)
+    if total > 1 and outcome.get("status") != "done" and index > 1:
+        finished = index - 1
+        message = f"Finished {finished} of {total} steps. " + message
+    return message
+
+
+def _step_message(outcome: dict, first_step: bool) -> str:
     status = outcome.get("status")
     vision = outcome.get("vision") or {}
-    nothing_clicked = " Nothing was clicked." if outcome.get("steps") == 1 else ""
+    nothing_clicked = " Nothing was clicked." if first_step and outcome.get("steps") == 1 else ""
+    label = str(outcome.get("label") or "").strip()
     if status == "done":
         return "**Done.**"
     if status == "stop":
         if vision.get("decision") == "after_action":
             return "**Stopped.** I couldn't confirm the last step worked."
         if vision.get("reason") == "not_found":
-            return "**I couldn't find that on the screen.**" + nothing_clicked
+            what = f"“{label}”" if label and len(label) <= MAX_LABEL_IN_MESSAGE else "that"
+            return (f"**I couldn't find {what} on the screen.**{nothing_clicked} "
+                    "Make sure it's visible, or use the exact text shown on or under it.")
         if vision.get("reason") == "ambiguous":
-            return "**I found more than one match**, so I stopped." + nothing_clicked
+            return ("**I found more than one match**, so I stopped." + nothing_clicked
+                    + " Add a detail that tells them apart, like the row or the window it's in.")
         return "**Stopped.**" + nothing_clicked
     if status == "interrupted":
         return "**Stopped by you.**"

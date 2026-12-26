@@ -123,7 +123,7 @@ class Perceiver:
         marked = marks_mod.draw_marks(image, numbered)
         self.log.image(f"step_{step:02d}_marked.png", marked)
         self.log.event("marks", step=step, count=len(numbered), boxes={m.id: m.box.as_tuple() for m in numbered})
-        primary = target
+        candidates = [target, *alternatives]
         decision = self._scan(image, numbered, target, step)
         for alternative in alternatives:
             if not (decision.reason == "not_found" and not decision.label_matches):
@@ -133,8 +133,7 @@ class Perceiver:
             if candidate.label_matches or candidate.reason == "invalid_answer":
                 decision, target = candidate, alternative
         if decision.reason == "not_found" and not decision.label_matches:
-            target = primary
-            decision = self._tiled_scan(image, numbered, target, step)
+            decision, target = self._tiled_scan(image, numbered, candidates, step)
         if decision.reason != "invalid_answer":
             decision = self._cross_check(image, decision, target, step)
         if decision.decision == "found" and decision.box is not None:
@@ -159,6 +158,7 @@ class Perceiver:
             if answer:
                 label_matches.append(mark.id)
         by_id = {m.id: m for m in numbered}
+        label_matches = distinct_elements(label_matches, by_id)
         if not target.context:
             matches = label_matches
         else:
@@ -176,35 +176,48 @@ class Perceiver:
             return Decision("stop", reason="ambiguous", **common)
         return Decision("found", chosen_mark=matches[0], box=by_id[matches[0]].box, **common)
 
-    def _tiled_scan(self, image: Image.Image, outlined: list[marks_mod.Mark], target: Target, step: int) -> Decision:
-        """Fallback for borderless items: scan only the tiles VisionPsy2 says show the label."""
+    def _tiled_scan(self, image: Image.Image, outlined: list[marks_mod.Mark], targets: Sequence[Target],
+                    step: int) -> tuple[Decision, Target]:
+        """Fallback for borderless items: scan only the tiles VisionPsy2 says show one of the labels."""
+        primary = targets[0]
+        labels = list(dict.fromkeys(t.label for t in targets))
+        named = " or ".join(f"'{label}'" for label in labels)
         hits: list[marks_mod.Box] = []
         for index, tile in enumerate(marks_mod.tiles(image.width, image.height, grid=TILE_GRID)):
             piece = marks_mod.crop(image, tile)
             self.log.crop_image(f"tile{index}", piece)
             answer = self.ask(
                 f"tile_{index}", [piece],
-                f"Does this part of the screen show an item labelled '{target.label}'? Answer yes or no.",
-                f"Is the text '{target.label}' visible in this image? Reply with one word: yes or no.",
+                f"Does this part of the screen show an item labelled {named}? Answer yes or no.",
+                f"Is the text {named} visible in this image? Reply with one word: yes or no.",
                 parse_yes_no, step, max_tokens=2, grammar=GRAMMAR_YES_NO,
             )
             if answer is None:
-                return Decision("stop", reason="invalid_answer", marks=outlined, used_tiling=True)
+                return Decision("stop", reason="invalid_answer", marks=outlined, used_tiling=True), primary
             if answer:
                 hits.append(tile)
-        self.log.event("tiling", step=step, tiles_with_label=[t.as_tuple() for t in hits])
+        self.log.event("tiling", step=step, labels=labels, tiles_with_label=[t.as_tuple() for t in hits])
         if not hits:
-            return Decision("stop", reason="not_found", marks=outlined, used_tiling=True)
-        candidates = marks_mod.merge_items([b for tile in hits for b in marks_mod.propose_items(image, tile)])
+            return Decision("stop", reason="not_found", marks=outlined, used_tiling=True), primary
+        boxes = marks_mod.merge_items([b for tile in hits for b in marks_mod.propose_items(image, tile)])
         first_id = len(outlined) + 1
-        items = [marks_mod.Mark(id=first_id + i, box=box) for i, box in enumerate(candidates)]
+        items = [marks_mod.Mark(id=first_id + i, box=box) for i, box in enumerate(boxes)]
         self.log.image(f"step_{step:02d}_tiled_marks.png", marks_mod.draw_marks(image, items))
         self.log.event("marks", step=step, source="tiling", count=len(items),
                        boxes={m.id: m.box.as_tuple() for m in items})
-        decision = self._scan(image, items, target, step)
+        decision, used = None, primary
+        for target in targets:
+            if decision is not None:
+                self.log.event("try_alternative_label", step=step, label=target.label, context=target.context,
+                               source="tiling")
+            scan = self._scan(image, items, target, step)
+            if decision is None or scan.label_matches or scan.reason == "invalid_answer":
+                decision, used = scan, target
+            if scan.label_matches or scan.reason == "invalid_answer":
+                break
         decision.marks = outlined + items
         decision.used_tiling = True
-        return decision
+        return decision, used
 
     def _cross_check(self, image: Image.Image, scan: Decision, target: Target, step: int) -> Decision:
         """Second, independent VisionPsy2 view: count the matching items on the whole screenshot."""
@@ -252,6 +265,27 @@ class Perceiver:
             prompt = f"Does this screen show '{target.label}' opened (its window or contents)? Answer yes or no."
             strict = f"Is '{target.label}' open now? Reply with one word: yes or no."
         return self.ask("opened_check", [image], prompt, strict, parse_yes_no, step, max_tokens=2, grammar=GRAMMAR_YES_NO)
+
+
+SAME_ELEMENT_OVERLAP = 0.5
+
+
+def distinct_elements(mark_ids: list[int], by_id: dict[int, marks_mod.Mark]) -> list[int]:
+    """Collapse matches that are parts of one element (e.g. two boxes on one icon) into its largest box."""
+    kept: list[int] = []
+    for mark_id in sorted(mark_ids, key=lambda i: by_id[i].box.area, reverse=True):
+        box = by_id[mark_id].box
+        if any(_overlap_of_smaller(box, by_id[k].box) >= SAME_ELEMENT_OVERLAP for k in kept):
+            continue
+        kept.append(mark_id)
+    return sorted(kept)
+
+
+def _overlap_of_smaller(a: marks_mod.Box, b: marks_mod.Box) -> float:
+    ix = max(0, min(a.x + a.w, b.x + b.w) - max(a.x, b.x))
+    iy = max(0, min(a.y + a.h, b.y + b.h) - max(a.y, b.y))
+    smaller = min(a.area, b.area)
+    return ix * iy / smaller if smaller else 0.0
 
 
 def _jsonable(value: object) -> object:
