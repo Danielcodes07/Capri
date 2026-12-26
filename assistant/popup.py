@@ -1,4 +1,4 @@
-"""The Gemini-style pop-up: a liquid-glass capsule, always on top, Lagoon glow, bottom-centre, grows upward.
+"""The pop-up: a liquid-glass capsule, always on top, bottom-centre, grows upward.
 
 This is the view. assistant/app.py decides what each button does.
 """

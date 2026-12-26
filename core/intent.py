@@ -1,9 +1,4 @@
-"""Can agent mode do this request? Split it into click steps, or say plainly why not and what to try instead.
-
-Agent mode can click, double-click and right-click things that are visible on screen, one step after another.
-It cannot type, press keys, scroll, drag, answer questions or change system power state; requests that need
-those get a short explanation and a suggestion it can actually run.
-"""
+"""Check an agent-mode request: split it into click steps, or say why not and suggest something doable."""
 from __future__ import annotations
 
 import re

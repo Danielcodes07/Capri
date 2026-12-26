@@ -1,5 +1,4 @@
-"""Tiling fallback for borderless items: geometry on a synthetic desktop, and the decision wiring with a
-scripted stand-in for VisionPsy2 (it answers from the crop's pixels, so no model is needed)."""
+"""Tiling fallback for borderless items, on a synthetic desktop with a scripted stand-in for VisionPsy2."""
 from pathlib import Path
 
 import numpy as np

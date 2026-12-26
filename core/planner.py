@@ -47,7 +47,7 @@ PLACE_PHRASE = re.compile(r"\s+(?:on|in|from|at)\s+(?:the\s+|my\s+)?(?:desktop|t
 NAMED_ITEM = re.compile(r"^(?:desktop\s+)?(?:icon|shortcut|button|app|application|program|link|tab|item|option)\s+"
                         r"(?:for|of|labell?ed|called|named|that says|saying)\s+(.+)$", re.IGNORECASE)
 QUOTED = re.compile(r"(?:^|\s)[\"“'‘]([^\"”'’]{1,60})[\"”'’](?=$|\s|[.,!?])")
-# Things people describe instead of naming ("open my browser"): the names usually shown on screen instead.
+# Described items ("open my browser") -> names usually shown on screen.
 SCREEN_NAMES: dict[str, tuple[str, ...]] = {
     "browser": ("Google Chrome", "Microsoft Edge", "Firefox"),
     "web browser": ("Google Chrome", "Microsoft Edge", "Firefox"),
@@ -327,10 +327,7 @@ class LlmPlanner:
         return self._target_from(self._parse_raw(goal), goal)
 
     def goal_candidates(self, goal: str) -> list[Target]:
-        """Rules first, then the model's split if it names a different label, then its guess at the on-screen name.
-
-        Later candidates are tried only when earlier ones find nothing.
-        """
+        """Rules first, then the model's label, then its guess at the on-screen name; each tried only if earlier ones fail."""
         candidates = goal_candidates_rules(goal)
         raw = self._parse_raw(goal)
         model = self._target_from(raw, goal)
