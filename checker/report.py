@@ -187,7 +187,7 @@ def tricky_case_section(missing: list[str]) -> list[str]:
         out.append(f"- On stop_missing (INV-1042 is not on the page) the same pick question returned {answer(missing_pick)} "
                    "instead of `STOP: not_found`.")
     if bbox:
-        # In that early smoke run, box 16 was the Approve button of the INV-1042 row (runs/smoke/original_marked_v1.png).
+        # In that early smoke run, box 16 was the Approve button of the INV-1042 row.
         target = next((m for m in early.get("original", {}).get("marks", []) if m[0] == 16), None)
         where = ""
         if target:

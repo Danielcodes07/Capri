@@ -115,8 +115,8 @@ class Perceiver:
         )
 
     def locate(self, image: Image.Image, target: Target, step: int, alternatives: Sequence[Target] = ()) -> Decision:
-        """Find the target. `alternatives` are other readings of the goal (the planner model's split),
-        tried in order only if no box shows the first label; the tiling fallback comes after them."""
+        """Find the target. `alternatives` are backup readings of the goal, tried in order if no box shows the
+        first label; the tiling fallback comes last."""
         self.calls = 0
         boxes = marks_mod.propose_boxes(image)
         numbered = marks_mod.number_boxes(boxes)
