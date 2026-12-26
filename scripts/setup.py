@@ -267,8 +267,12 @@ def create_shortcut() -> Path:
     desktop.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         link = desktop / "Capri.lnk"
-        script = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{link}');"
-                  f"$s.TargetPath='{ROOT / 'start.bat'}';$s.WorkingDirectory='{ROOT}';"
+
+        def ps(path: Path) -> str:  # PowerShell single-quoted literal
+            return "'" + str(path).replace("'", "''") + "'"
+
+        script = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({ps(link)});"
+                  f"$s.TargetPath={ps(ROOT / 'start.bat')};$s.WorkingDirectory={ps(ROOT)};"
                   "$s.Description='Capri screen assistant';$s.Save()")
         subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True, capture_output=True)
         return link
