@@ -115,3 +115,32 @@ def test_checker_marks_a_run_without_a_page_load_record_invalid(tmp_path):
 def test_separation_check_passes_on_this_repository():
     result = subprocess.run([sys.executable, str(ROOT / "scripts" / "check_separation.py")], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout
+
+
+def test_llm_goal_split_is_only_a_second_candidate_after_the_rules():
+    from core.planner import LlmPlanner
+
+    planner = LlmPlanner(base_url="http://127.0.0.1:9")
+    planner._complete = lambda user, schema: {"label": "Approve invoice", "context": "INV-1042 for Northwind Traders",
+                                               "action": "click"}
+    candidates = planner.goal_candidates("Approve invoice INV-1042 for Northwind Traders")
+    assert [c.label for c in candidates] == ["Approve", "Approve invoice"]
+
+
+def test_llm_goal_split_identical_to_rules_adds_no_candidate():
+    from core.planner import LlmPlanner
+
+    planner = LlmPlanner(base_url="http://127.0.0.1:9")
+    planner._complete = lambda user, schema: {"label": "approve", "context": "invoice INV-1042", "action": "click"}
+    assert [c.label for c in planner.goal_candidates("Approve invoice INV-1042")] == ["Approve"]
+
+
+def test_planner_answer_contradicting_the_confirmed_effect_is_rejected():
+    from core.planner import PlannerState, Target, validate_action
+
+    state = PlannerState(goal="g", target=Target("Approve", "x"),
+                         vision={"decision": "after_action", "effect_confirmed": True})
+    assert validate_action({"action": "stop", "target": None, "text": "", "reason": "worked"}, state) is None
+    assert validate_action({"action": "done", "target": None, "text": "", "reason": "worked"}, state).action == "done"
+    state.vision["effect_confirmed"] = False
+    assert validate_action({"action": "done", "target": None, "text": "", "reason": ""}, state) is None

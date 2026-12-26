@@ -78,3 +78,27 @@ def test_tiling_fallback_still_stops_when_no_tile_shows_the_label(tmp_path: Path
     decision = perceiver.locate(image, Target(label="Item 1", context="", action="double_click"), step=1)
     assert decision.used_tiling
     assert decision.decision == "stop" and decision.reason == "not_found"
+
+
+def test_alternative_label_is_tried_before_tiling(tmp_path: Path):
+    image = Image.new("RGB", (1280, 720), (245, 245, 245))
+    draw = ImageDraw.Draw(image)
+    for i, fill in enumerate([(200, 200, 200), TARGET_RGB, (200, 200, 200)]):  # outlined buttons, one red
+        x = 100 + i * 200
+        draw.rectangle([x, 300, x + 140, 350], fill=fill, outline=(40, 40, 40), width=2)
+    assert len(marks.propose_boxes(image)) == 3
+    perceiver = Perceiver(ScriptedVision(), RunLogger(tmp_path, save_images=False))
+    wrong = Target(label="Nothing", context="", action="double_click")
+    right = Target(label="Item 1", context="", action="double_click")
+
+    class OnlyRightLabel(ScriptedVision):
+        def ask(self, images, prompt, **kwargs):
+            if "'Nothing'" in prompt:
+                return VisionAnswer(text="no" if not prompt.startswith("How many") else "0", seconds=0.0,
+                                    prompt_tokens=None, completion_tokens=None)
+            return super().ask(images, prompt, **kwargs)
+
+    perceiver.client = OnlyRightLabel()
+    decision = perceiver.locate(image, wrong, step=1, alternatives=[right])
+    assert decision.target == right
+    assert decision.decision == "found" and not decision.used_tiling
