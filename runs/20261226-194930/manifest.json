@@ -1,0 +1,26 @@
+{
+  "goal": "Approve invoice INV-1042 for Northwind Traders",
+  "backend": "real visible screen (pyautogui clicks, mss screenshots)",
+  "git_commit": "4fb6cd7a95540d141f3228210990bee8af87ab9b",
+  "git_dirty": false,
+  "python": "3.13.17",
+  "os": "Windows 11 (10.0.26120)",
+  "machine": "AMD64",
+  "cpu": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+  "gpu_flag": false,
+  "llama_cpp": "b11938",
+  "vision_model": {
+    "file": "VisionPsy2-850M-q4_k_m-imat.gguf",
+    "sha256": "099b4eb34a15721bcc30f0213b8e46de86b2a7a4408b9d3c27cb1770233b4c46"
+  },
+  "vision_mmproj": {
+    "file": "mmproj-VisionPsy2-850M-q8.gguf",
+    "sha256": "fb80f1cd24bc14b359cc19e5507bcd27b002b52bf82efe9e2810fed435cbc5d8"
+  },
+  "planner": "llm: Qwen3.5-2B-Q4_K_M.gguf",
+  "planner_note": "",
+  "temperature": 0.0,
+  "seed": 1042,
+  "image_max_tokens": 4096,
+  "max_model_image_side": 1600
+}
