@@ -213,8 +213,27 @@ class LiveAgent:
         self.highlight.hide()
         self.popup.set_agent_running(False)
         self.popup.set_thinking(False)
-        status = outcome.get("status")
-        headline = {"done": "Done.", "stop": "Stopped without acting further.", "interrupted": "Stopped by you.",
-                    "timeout": "Stopped: time limit reached.", "error": "Stopped because of an error."}.get(status, str(status))
-        self.popup.show_message(f"**{headline}** {outcome.get('reason', '')}\n\nLog: `{outcome.get('folder', '')}`")
+        self.popup.show_message(outcome_message(outcome))
         self.popup.open()
+
+
+def outcome_message(outcome: dict) -> str:
+    """A short, plain summary of how an agent run ended."""
+    status = outcome.get("status")
+    vision = outcome.get("vision") or {}
+    nothing_clicked = " Nothing was clicked." if outcome.get("steps") == 1 else ""
+    if status == "done":
+        return "**Done.**"
+    if status == "stop":
+        if vision.get("decision") == "after_action":
+            return "**Stopped.** I couldn't confirm the last step worked."
+        if vision.get("reason") == "not_found":
+            return "**I couldn't find that on the screen.**" + nothing_clicked
+        if vision.get("reason") == "ambiguous":
+            return "**I found more than one match**, so I stopped." + nothing_clicked
+        return "**Stopped.**" + nothing_clicked
+    if status == "interrupted":
+        return "**Stopped by you.**"
+    if status == "timeout":
+        return "**Stopped:** it took too long."
+    return "**Something went wrong, so I stopped.** Try again."
