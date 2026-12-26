@@ -156,7 +156,7 @@ class DragBar(QWidget):
 
 
 class GlowFrame(QWidget):
-    """The rounded panel with a Lagoon gradient border that flows while the model is thinking."""
+    """The capsule-shaped panel with a Lagoon gradient border that flows while the model is thinking."""
 
     def __init__(self, parent: QWidget | None = None, translucent: bool = True):
         super().__init__(parent)
@@ -181,12 +181,13 @@ class GlowFrame(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         inset = theme.GLOW_PX + 1
         rect = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
+        radius = theme.pill_radius(rect.height())
         r, g, b = theme.PANEL_RGB
         fill = QColor(r, g, b)
         fill.setAlphaF(theme.PANEL_ALPHA if self.translucent else 1.0)
         p.setPen(Qt.NoPen)
         p.setBrush(fill)
-        p.drawRoundedRect(rect, theme.RADIUS, theme.RADIUS)
+        p.drawRoundedRect(rect, radius, radius)
         gradient = QConicalGradient(rect.center(), -self.phase)
         stops = [*theme.GRADIENT, theme.MINT, theme.TEAL]
         for i, color in enumerate(stops):
@@ -197,9 +198,9 @@ class GlowFrame(QWidget):
                 p.setOpacity(alpha)
                 p.setPen(pen)
                 p.setBrush(Qt.NoBrush)
-                p.drawRoundedRect(rect, theme.RADIUS, theme.RADIUS)
+                p.drawRoundedRect(rect, radius, radius)
             p.setOpacity(1.0)
         p.setPen(QPen(gradient, theme.BORDER_PX if self.thinking else 1.2))
         p.setOpacity(1.0 if self.thinking else 0.55)
         p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(rect, theme.RADIUS, theme.RADIUS)
+        p.drawRoundedRect(rect, radius, radius)
