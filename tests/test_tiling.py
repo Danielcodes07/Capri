@@ -80,6 +80,31 @@ def test_tiling_fallback_still_stops_when_no_tile_shows_the_label(tmp_path: Path
     assert decision.decision == "stop" and decision.reason == "not_found"
 
 
+class OnlyLabel(ScriptedVision):
+    """Like ScriptedVision, but only recognises one label; other labels are never seen."""
+
+    def __init__(self, label: str):
+        self.label = label
+
+    def ask(self, images, prompt, **kwargs):
+        if f"'{self.label}'" not in prompt:
+            return VisionAnswer(text="0" if prompt.startswith("How many") else "no", seconds=0.0,
+                                prompt_tokens=None, completion_tokens=None)
+        return super().ask(images, prompt, **kwargs)
+
+
+def test_tiling_fallback_tries_every_candidate_label(tmp_path: Path):
+    image, truth = desktop()
+    perceiver = Perceiver(OnlyLabel("Item 1"), RunLogger(tmp_path, save_images=False))
+    wordy = Target(label="Item 1 desktop icon", context="", action="double_click")
+    right = Target(label="Item 1", context="", action="double_click")
+    decision = perceiver.locate(image, wordy, step=1, alternatives=[right])
+    assert decision.used_tiling and decision.decision == "found"
+    assert decision.target == right
+    cx, cy = decision.box.center
+    assert truth[1].x <= cx <= truth[1].x + truth[1].w and truth[1].y <= cy <= truth[1].y + truth[1].h
+
+
 def test_alternative_label_is_tried_before_tiling(tmp_path: Path):
     image = Image.new("RGB", (1280, 720), (245, 245, 245))
     draw = ImageDraw.Draw(image)

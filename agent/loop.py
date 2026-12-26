@@ -28,6 +28,10 @@ CLICK_ACTIONS = ("click", "double_click", "right_click")
 MIN_CHANGED_PERCENT = 0.05
 MAX_LOCAL_CHANGE_PERCENT = 25.0
 MAX_PRECLICK_DRIFT_PERCENT = 0.5
+OPEN_WAIT_STEPS_S = (0.6, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0)  # apps take a few seconds to show a window
+OPEN_CHANGED_PERCENT = 1.5   # a new window or menu, not just a highlighted icon
+OPEN_SETTLE_S = 0.8
+TASKBAR_FRACTION = 0.065     # bottom strip of the screen: taskbar or Dock, where one click opens an app
 Approver = Callable[[str, Box, Capture], bool]
 
 
@@ -76,6 +80,23 @@ class AgentRun:
         name = self.logger.image(f"step_{step:02d}_raw.png", shot.image)
         self.logger.event("look", step=step, screenshot=name, size=shot.image.size, monitor=shot.monitor.__dict__)
         return shot
+
+    def _wait_for_open(self, step: int, before: Image.Image) -> None:
+        """Give an app or menu time to appear before checking whether opening it worked."""
+        waited = 0.0
+        for pause in OPEN_WAIT_STEPS_S:
+            if self.should_stop():
+                return
+            time.sleep(pause)
+            waited += pause
+            changed = _changed_percent(before, self.capture_screen().image)
+            if changed is not None and changed >= OPEN_CHANGED_PERCENT:
+                time.sleep(OPEN_SETTLE_S)
+                self.logger.event("wait_for_open", step=step, seconds=round(waited + OPEN_SETTLE_S, 1),
+                                  changed_percent=changed)
+                return
+        self.logger.event("wait_for_open", step=step, seconds=round(waited, 1), changed_percent=None,
+                          note="no new window or menu appeared")
 
     def _run(self) -> dict:
         candidates = self.planner.goal_candidates(self.goal)
@@ -131,7 +152,8 @@ class AgentRun:
                               reason=planned.reason, source=planned.source)
             if planned.action == "stop":
                 self._last_action = time.monotonic()
-                return self.logger.finish("stop", planned.reason, vision=state.vision, steps=step, seconds=self._seconds())
+                return self.logger.finish("stop", planned.reason, vision=state.vision, steps=step, label=target.label,
+                                          seconds=self._seconds())
             if planned.action == "done":
                 return self.logger.finish("done", planned.reason, steps=step, seconds=self._seconds())
             if planned.action in CLICK_ACTIONS:
@@ -150,12 +172,17 @@ class AgentRun:
                     state.history.append({"step": step, "action": "skipped_click_stale_screen"})
                     continue
                 px, py = chosen_box.center
-                point = self.executor.perform(planned.action, fresh, px, py)
+                action = planned.action
+                if action == "double_click" and py >= shot.image.height * (1 - TASKBAR_FRACTION):
+                    action = "click"  # taskbar / Dock items open with one click; two would open the app twice
+                point = self.executor.perform(action, fresh, px, py)
                 self._last_action = time.monotonic()
-                self.logger.event("act", step=step, action=planned.action, mark=planned.target, pixel=[px, py],
+                self.logger.event("act", step=step, action=action, mark=planned.target, pixel=[px, py],
                                   screen=None if point is None else [point.x, point.y], executor=self.executor.name)
                 state.history.append({"step": step, "action": planned.action, "mark": planned.target})
                 acted_box, before = chosen_box, shot.image
+                if target.action in ("double_click", "right_click"):
+                    self._wait_for_open(step, shot.image)
                 continue
             self._last_action = time.monotonic()
             return self.logger.finish("stop", f"action '{planned.action}' is not supported in this loop", steps=step, seconds=self._seconds())
