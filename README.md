@@ -74,6 +74,7 @@ Settings live in `config/settings.json`. Some can also be changed from the tray 
 | `hotkey` | `<ctrl>+<shift>+<space>` | Opens the pop-up (also in the tray menu: *Change hotkey…*) |
 | `stop_hotkey` | `<ctrl>+<alt>+<esc>` | Emergency stop for agent mode |
 | `edge_pulse` | `true` | Glow around the screen edges when the pop-up opens |
+| `liquid_glass` | `true` | Pop-up background bends the screen behind it like water; `false` uses a plain dark panel |
 | `agent_confirm` | `every_step` | `every_step`, or `risky_only` (payments, deleting, sending and passwords always ask) |
 | `agent_save_screenshots` | `true` | Keep agent-mode screenshots in `runs/live/` |
 | `send_full_screen_with_selection` | `true` | Send the full screen along with a circled area |

@@ -1,11 +1,12 @@
-"""Small painted widgets: icon buttons, the drag bar and the glowing Lagoon border."""
+"""Small painted widgets: icon buttons, the drag bar, the pill text box and the liquid-glass panel."""
 from __future__ import annotations
 
 import math
+from typing import Callable
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QConicalGradient, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QAbstractButton, QWidget
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QConicalGradient, QImage, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QWidget
 
 from assistant import theme
 
@@ -155,8 +156,58 @@ class DragBar(QWidget):
         self.reset_requested.emit()
 
 
+class PillField(QWidget):
+    """Draws the rounded box around a text field: a full pill for one line, rounded corners when taller.
+
+    The field itself is transparent; this frame paints the fill and the border (Lagoon teal while the
+    field has focus), so the corners are real curves and not a square box under a rounded border.
+    """
+
+    def __init__(self, field: QWidget, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.field = field
+        field.setParent(self)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(theme.INPUT_SIDE_PAD, 1, theme.INPUT_SIDE_PAD - 4, 1)
+        layout.addWidget(field)
+        field.installEventFilter(self)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.field and event.type() in (QEvent.FocusIn, QEvent.FocusOut):
+            self.update()
+        return False
+
+    def radius(self) -> float:
+        return min(self.height() / 2, theme.INPUT_MAX_RADIUS)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        radius = self.radius()
+        fill = QColor(theme.PANEL_RAISED)
+        fill.setAlphaF(0.78)
+        p.setPen(Qt.NoPen)
+        p.setBrush(fill)
+        p.drawRoundedRect(rect, radius, radius)
+        sheen = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 22))
+        sheen.setColorAt(0.5, QColor(255, 255, 255, 0))
+        p.setBrush(sheen)
+        p.drawRoundedRect(rect, radius, radius)
+        focused = self.field.hasFocus()
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(theme.TEAL if focused else theme.PANEL_BORDER), 1.2 if focused else 1.0))
+        p.drawRoundedRect(rect, radius, radius)
+
+
 class GlowFrame(QWidget):
-    """The capsule-shaped panel with a Lagoon gradient border that flows while the model is thinking."""
+    """The capsule-shaped liquid-glass panel with a Lagoon gradient border that flows while the model thinks.
+
+    `glass` (set by the pop-up) returns the refracted screen behind the panel, or None; without it the
+    panel falls back to a plain translucent fill.
+    """
 
     def __init__(self, parent: QWidget | None = None, translucent: bool = True):
         super().__init__(parent)
@@ -164,6 +215,7 @@ class GlowFrame(QWidget):
         self.translucent = translucent
         self.thinking = False
         self.phase = 0.0
+        self.glass: Callable[[QRectF, float], QImage | None] | None = None
         self._anim = QVariantAnimation(self, startValue=0.0, endValue=360.0, duration=theme.THINK_CYCLE_MS, loopCount=-1)
         self._anim.valueChanged.connect(self._on_phase)
 
@@ -182,12 +234,16 @@ class GlowFrame(QWidget):
         inset = theme.GLOW_PX + 1
         rect = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
         radius = theme.pill_radius(rect.height())
-        r, g, b = theme.PANEL_RGB
-        fill = QColor(r, g, b)
-        fill.setAlphaF(theme.PANEL_ALPHA if self.translucent else 1.0)
-        p.setPen(Qt.NoPen)
-        p.setBrush(fill)
-        p.drawRoundedRect(rect, radius, radius)
+        image = self.glass(rect, radius) if (self.glass is not None and self.translucent) else None
+        if image is not None:
+            self._paint_glass(p, rect, radius, image)
+        else:
+            r, g, b = theme.PANEL_RGB
+            fill = QColor(r, g, b)
+            fill.setAlphaF(theme.PANEL_ALPHA if self.translucent else 1.0)
+            p.setPen(Qt.NoPen)
+            p.setBrush(fill)
+            p.drawRoundedRect(rect, radius, radius)
         gradient = QConicalGradient(rect.center(), -self.phase)
         stops = [*theme.GRADIENT, theme.MINT, theme.TEAL]
         for i, color in enumerate(stops):
@@ -204,3 +260,27 @@ class GlowFrame(QWidget):
         p.setOpacity(1.0 if self.thinking else 0.55)
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(rect, radius, radius)
+
+    @staticmethod
+    def _paint_glass(p: QPainter, rect: QRectF, radius: float, image: QImage) -> None:
+        """The refracted backdrop, a soft sheen across the top and a bright rim like the lip of a glass."""
+        shape = QPainterPath()
+        shape.addRoundedRect(rect, radius, radius)
+        p.save()
+        p.setClipPath(shape)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawImage(rect, image)
+        sheen = QLinearGradient(rect.topLeft(), QPointF(rect.left(), rect.top() + min(rect.height(), 140) * 0.6))
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 30))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.fillRect(rect, sheen)
+        p.restore()
+        lip = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        lip.setColorAt(0.0, QColor(255, 255, 255, 150))
+        lip.setColorAt(0.35, QColor(255, 255, 255, 18))
+        lip.setColorAt(0.7, QColor(255, 255, 255, 10))
+        lip.setColorAt(1.0, QColor(255, 255, 255, 90))
+        p.setPen(QPen(lip, 1.0))
+        p.setBrush(Qt.NoBrush)
+        inner = rect.adjusted(1.5, 1.5, -1.5, -1.5)
+        p.drawRoundedRect(inner, max(0.0, radius - 1.5), max(0.0, radius - 1.5))
