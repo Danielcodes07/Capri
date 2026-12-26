@@ -224,6 +224,7 @@ class Popup(QWidget):
         self.answer.hide()
         body.addWidget(self.answer, 1)
         self._answer_text = ""
+        self._awaiting_answer = False  # "Thinking…" is shown until the first answer text arrives
 
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -327,6 +328,7 @@ class Popup(QWidget):
         self.relayout()
 
     def show_message(self, text: str) -> None:
+        self._awaiting_answer = False
         self._answer_text = text
         self.answer.setMarkdown(text)
         self.answer.show()
@@ -335,12 +337,14 @@ class Popup(QWidget):
 
     def start_answer(self) -> None:
         self._answer_text = ""
-        self.answer.clear()
+        self._awaiting_answer = True
+        self.answer.setHtml(f'<span style="color: {theme.TEXT_MUTED};">Thinking…</span>')
         self.answer.show()
         self.relayout()
         self.stir()
 
     def append_answer(self, piece: str) -> None:
+        self._awaiting_answer = False
         self._answer_text += piece
         self.answer.setMarkdown(self._answer_text)
         self.answer.verticalScrollBar().setValue(self.answer.verticalScrollBar().maximum())
@@ -349,6 +353,10 @@ class Popup(QWidget):
 
     def set_thinking(self, thinking: bool) -> None:
         self.frame.set_thinking(thinking)
+        if not thinking and self._awaiting_answer:  # finished without any text: drop the placeholder
+            self._awaiting_answer = False
+            self.answer.clear()
+            self.relayout()
         self.stir()
 
     def clear_input(self) -> None:
