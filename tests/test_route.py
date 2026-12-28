@@ -47,3 +47,16 @@ def test_with_a_file_attached_searches_and_vague_requests_are_about_the_file():
     assert route("find the price of the blue shoes", attached=True).kind == "answer"
     assert route("check my email", attached=True).kind == "answer"
     assert route("open Word", attached=True).kind == "act"
+
+
+@pytest.mark.parametrize("message", ["and the second one?", "more detail", "shorter please", "the first one",
+                                     "and in French?", "that one"])
+def test_short_follow_ups_are_answered_during_a_conversation(message):
+    assert route(message, in_conversation=True).kind == "answer"
+    assert route(message).kind == "plan"
+
+
+@pytest.mark.parametrize("message, kind", [("open word", "act"), ("and open word", "act"),
+                                           ("check my email", "plan"), ("and type hello", "limit")])
+def test_a_conversation_doesnt_change_requests_to_act(message, kind):
+    assert route(message, in_conversation=True).kind == kind

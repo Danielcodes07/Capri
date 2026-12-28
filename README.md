@@ -46,6 +46,12 @@ Press **Ctrl+Shift+Space** and type into the one box: ask a question, or say wha
 - **Questions and requests for words** ("what does this error mean?", "summarise this page", "write a reply to this email") are answered from your screen, or from the file you attached.
 - **Things to do on the computer** ("open Word", "click Downloads") are carried out.
 
+**Questions the screen can't answer.** If you ask something that needs the internet, like what a word means, what an app does or who runs a company, and Capri can't tell from the screen, it opens a Google search for it in your default browser. When the question only points at something ("what does this word mean?"), VisionPsy2 first reads which word or name you mean; circling it makes that reliable. Only the search words go online. Turn this off with `web_search_fallback` (see Settings).
+
+**What can Capri do?** Ask "what can you do?" or "help" for a short guide with examples.
+
+**Follow-up questions** work too ("and the second one?", "when is it due?"): Capri remembers your last few questions and answers. It forgets them after 10 minutes without a question, or when you attach a different file or area, and never saves them to disk.
+
 Capri starts reading the screen as soon as the pop-up opens, so answers usually start right away. The text box grows as you type. Press **Esc** or the stop button to stop an answer or an action, then send something else straight away. Press **Esc**, the **✕**, or the hotkey again to close the pop-up.
 
 **Circle to search.** Click the circle button and draw around part of the screen to ask about just that area. Click the ✕ on the "Using:" label to go back to the full screen.
@@ -86,6 +92,7 @@ Settings live in `config/settings.json`. Some can also be changed from the tray 
 | `stop_hotkey` | `<ctrl>+<alt>+<esc>` | Stops whatever Capri is doing |
 | `edge_pulse` | `true` | Glow around the screen edges when the pop-up opens |
 | `liquid_glass` | `true` | Pop-up background bends the screen behind it like water; `false` uses a plain dark panel |
+| `web_search_fallback` | `true` | Search the web in your browser when a question needs facts the screen doesn't show |
 | `voice_language` | `en` | The language you speak to the mic in, as a two-letter code (`fr`, `es`, …), or `auto` to detect it each time |
 | `agent_confirm` | `every_step` | `every_step`, or `full_control` (sign-ins, passwords, payments, sending and deleting always ask) |
 | `agent_save_screenshots` | `true` | Keep the screenshots taken while Capri acts, in `runs/live/` |

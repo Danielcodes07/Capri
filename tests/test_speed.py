@@ -48,10 +48,24 @@ def test_pre_read_is_the_exact_start_of_the_question_request(monkeypatch):
     assert question["messages"][1] == {"role": "user", "content": "Question: what is it?"}
 
 
+def test_earlier_turns_go_after_the_pre_read_part_and_before_the_new_question(monkeypatch):
+    client, sent = recording_client(monkeypatch)
+    image = Image.new("RGB", (60, 30), (10, 10, 200))
+    client.prepare([image], "Look at this.")
+    question = client._payload([image], "Look at this.", 768, True, 1600, follow_up="Question: and the second?",
+                               history=[("Question: list the files", "a.txt and b.txt")])
+    assert question["messages"][0] == sent[0]["messages"][0]
+    assert question["messages"][1:] == [
+        {"role": "user", "content": "Question: list the files"},
+        {"role": "assistant", "content": "a.txt and b.txt"},
+        {"role": "user", "content": "Question: and the second?"},
+    ]
+
+
 def test_context_prompt_has_no_question_so_it_can_be_pre_read():
     screen = context_prompt(AskContext(kind="screen", label="", images=[Image.new("RGB", (4, 4))]))
     doc = context_prompt(AskContext(kind="file", label="", note="Pages 1 to 2.", text="Total due: 42"))
-    assert "Question" not in screen and "from the image." in screen
+    assert "Question" not in screen and "from the image." in screen and "Never guess" in screen
     assert doc.endswith("Total due: 42") and "Pages 1 to 2." in doc
 
 

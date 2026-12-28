@@ -131,10 +131,14 @@ class VisionClient:
         self.cancel = cancel  # when given, requests stream so they can be dropped mid-way
 
     def _payload(self, images: Sequence[Image.Image], prompt: str, max_tokens: int, stream: bool, max_side: int,
-                 grammar: str | None = None, follow_up: str | None = None) -> dict:
+                 grammar: str | None = None, follow_up: str | None = None,
+                 history: Sequence[tuple[str, str]] = ()) -> dict:
         content: list[dict] = [{"type": "image_url", "image_url": {"url": encode_image(img, max_side)}} for img in images]
         content.append({"type": "text", "text": prompt})
         messages: list[dict] = [{"role": "user", "content": content}]
+        for question, answer in history:  # after the images, so the pre-read cache still matches
+            messages.append({"role": "user", "content": question})
+            messages.append({"role": "assistant", "content": answer})
         if follow_up is not None:
             messages.append({"role": "user", "content": follow_up})
         payload = {
@@ -276,8 +280,10 @@ class VisionClient:
         max_tokens: int = 768,
         max_side: int = config.MAX_MODEL_IMAGE_SIDE,
         follow_up: str | None = None,
+        history: Sequence[tuple[str, str]] = (),
     ) -> Iterator[str]:
-        response = self._opened(self._payload(images, prompt, max_tokens, True, max_side, follow_up=follow_up))
+        response = self._opened(self._payload(images, prompt, max_tokens, True, max_side, follow_up=follow_up,
+                                              history=history))
         try:
             for event in self._events(response):
                 choices = event.get("choices") or []

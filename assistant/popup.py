@@ -416,6 +416,9 @@ class Popup(QWidget):
         self.relayout()
         self.stir()
 
+    def scroll_answer_to_top(self) -> None:
+        self.answer.verticalScrollBar().setValue(0)
+
     def set_thinking(self, thinking: bool) -> None:
         self.frame.set_thinking(thinking)
         if not thinking and self._awaiting_answer:  # finished without any text: drop the placeholder

@@ -19,6 +19,7 @@ DEFAULTS: dict[str, Any] = {
     "agent_approval_timeout_s": 30,
     "send_full_screen_with_selection": True,
     "voice_model": "base",
+    "web_search_fallback": True,  # search the web when a question needs facts the screen doesn't show
     "shortcut_asked": False,
     "shortcut_created": False,
 }

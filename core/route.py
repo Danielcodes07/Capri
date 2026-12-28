@@ -1,14 +1,16 @@
-"""What to do with one message from the pop-up: answer it from the screen (or an attached file), act on the
-computer, let the planner model split it into steps, or explain why it can't be done. Pure: no model calls."""
+"""What to do with one message from the pop-up: say what Capri can do, answer it from the screen (or an attached
+file), act on the computer, let the planner model split it into steps, or explain why it can't be done.
+Pure: no model calls."""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 from typing import Literal
 
+from core.about import is_about_question
 from core.intent import NO_TYPING_MESSAGE, QUESTION_MESSAGE, Assessment, assess
 
-RouteKind = Literal["answer", "act", "plan", "limit"]
+RouteKind = Literal["about", "answer", "act", "plan", "limit"]
 
 # Requests for words rather than actions: summaries, explanations, drafts, opinions.
 ANSWER_REQUEST = re.compile(
@@ -24,6 +26,12 @@ DRAFT_REQUEST = re.compile(r"^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:wr
                            re.IGNORECASE)
 TYPE_PLACE = re.compile(r"\b(?:in|into|inside)\s+(?:the\s+|my\s+|this\s+)?[\w ]*?(?:box|field|bar|input|form|"
                         r"notepad|word|document|doc|app|window|chat|tab)\b", re.IGNORECASE)
+# Follow-ups that only make sense after an earlier answer: "and the second one?", "shorter please".
+FOLLOW_UP = re.compile(
+    r"^(?:and|but|also|or|so|ok(?:ay)? so|what about|how about|more|less|shorter|longer|simpler|again|go on|"
+    r"continue|elaborate|expand|in (?:simpler|plain|short|more|other|english|french|spanish|german)|"
+    r"the (?:first|second|third|fourth|fifth|last|next|previous|other|same)|it|that|this|those|these|"
+    r"same|no|yes)\b", re.IGNORECASE)
 # with a file or circled area attached, these are about it rather than about the computer
 ABOUT_ATTACHMENT_KINDS = ("search", "click")
 
@@ -34,9 +42,12 @@ class Route:
     assessment: Assessment | None = None
 
 
-def route(text: str, attached: bool = False, can_plan: bool = True) -> Route:
-    """`attached`: an image, PDF or circled area is attached. `can_plan`: the planner model is installed."""
+def route(text: str, attached: bool = False, can_plan: bool = True, in_conversation: bool = False) -> Route:
+    """`attached`: an image, PDF or circled area is attached. `can_plan`: the planner model is installed.
+    `in_conversation`: Capri answered something recently, so unclear short messages are follow-ups."""
     message = text.strip().strip(" .!?")
+    if is_about_question(text):
+        return Route("about")
     assessment = assess(text)
     if assessment.supported:
         if attached and all(step.kind in ABOUT_ATTACHMENT_KINDS for step in assessment.steps):
@@ -47,7 +58,8 @@ def route(text: str, attached: bool = False, can_plan: bool = True) -> Route:
     if assessment.message == NO_TYPING_MESSAGE and DRAFT_REQUEST.match(message) and not TYPE_PLACE.search(message):
         return Route("answer")
     if assessment.needs_model:
-        if (attached or not can_plan or ANSWER_REQUEST.match(message) or GREETING.match(message)
+        follow_up = in_conversation and (FOLLOW_UP.match(message) or text.strip().endswith("?"))
+        if (attached or not can_plan or follow_up or ANSWER_REQUEST.match(message) or GREETING.match(message)
                 or DRAFT_REQUEST.match(message)):
             return Route("answer")
         return Route("plan", assessment)

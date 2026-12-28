@@ -21,9 +21,11 @@ from agent.runner import Models
 from assistant import theme
 from assistant.edge_pulse import EdgePulse
 from assistant.popup import Popup
-from assistant.workers import AnswerWorker, AskContext, ModelStarter, Prereader
+from assistant.workers import AnswerWorker, AskContext, Conversation, ModelStarter, Prereader
 from core import settings as user_settings
+from core.about import ABOUT_CAPRI
 from core.errors import CapriError
+from core.launcher import LaunchError, Launcher, search_url
 from core.logging_utils import setup_app_logging
 from core.route import route
 from core.screen import capture, changed_percent
@@ -96,6 +98,7 @@ class Assistant(QObject):
         self.context: AskContext | None = None
         self.full_screen: Image.Image | None = None
         self.worker: AnswerWorker | None = None
+        self.conversation = Conversation()
         self._retired: list[AnswerWorker] = []  # stopped answers still winding down; kept so Qt doesn't delete them
         self.agent = None
         self.front_window = None  # the window in front when Capri opened: where agent keys and scrolling go
@@ -315,7 +318,11 @@ class Assistant(QObject):
         """One box for everything: answer from the screen or file, act on the computer, or say why not."""
         attached = self.context is not None and self.context.kind != "screen"
         can_plan = getattr(self.models, "planner", None) is not None
-        decision = route(text, attached=attached, can_plan=can_plan)
+        self.conversation.fresh_for(self.context)
+        decision = route(text, attached=attached, can_plan=can_plan, in_conversation=bool(self.conversation.turns()))
+        if decision.kind == "about":
+            self._reply(text, ABOUT_CAPRI)
+            return
         if decision.kind == "limit":
             self.popup.clear_input()
             self.popup.show_message(decision.assessment.text())
@@ -346,19 +353,53 @@ class Assistant(QObject):
         self.popup.set_answering(True)
         if not self.starter.is_ready.is_set():
             self.popup.set_status("Loading model… your question is queued")
-        worker = AnswerWorker(self.starter, self.context, question)
+        self.conversation.fresh_for(self.context)
+        worker = AnswerWorker(self.starter, self.context, question, history=self.conversation.turns(),
+                              web_fallback=bool(self.settings.get("web_search_fallback", True)))
         # a stopped answer's last pieces may still be queued: only the current worker reaches the pop-up
         worker.chunk.connect(lambda piece: self.worker is worker and self.popup.append_answer(piece))
-        worker.done.connect(lambda: self.worker is worker and self._answer_done())
+        worker.searching.connect(
+            lambda: self.worker is worker and self.popup.set_status("Finding what to search for…"))
+        worker.done.connect(lambda: self.worker is worker and self._answer_done(worker))
         worker.failed.connect(lambda message: self.worker is worker and self._answer_failed(message))
         self.worker = worker
         worker.start()
 
-    def _answer_done(self) -> None:
+    def _answer_done(self, worker: AnswerWorker | None = None) -> None:
+        if worker is not None:
+            self.conversation.add(worker.question, "".join(worker.pieces))
+            self._search_instead(worker)
         self.worker = None
         self.popup.set_answering(False)
         self.popup.set_thinking(False)
         self.popup.set_status("")
+
+    def _search_instead(self, worker: AnswerWorker) -> None:
+        """The answer needed the internet: open a web search in the default browser and say so under the answer."""
+        if worker.search_unclear:
+            self.popup.append_answer("\n\n*To search the web for it, circle the word or name with the circle button "
+                                     "and ask again.*")
+            return
+        if not worker.search:
+            return
+        try:
+            Launcher().open_url(search_url(worker.search))
+            note = (f"I couldn't answer that from the screen, so I searched the web for “{worker.search}” "
+                    "in your browser.")
+        except LaunchError:
+            note = f"I couldn't open a web browser to search for “{worker.search}”."
+        self.popup.append_answer(f"\n\n*{note}*")
+
+    def _reply(self, question: str, text: str) -> None:
+        """A fixed answer, shown like a model answer (with the copy button) and remembered for follow-ups."""
+        self._stop_answer()
+        self.popup.clear_input()
+        self.popup.set_status("")
+        self.popup.start_answer()
+        self.popup.append_answer(text)
+        self.popup.set_thinking(False)
+        self.popup.scroll_answer_to_top()
+        self.conversation.add(question, text)
 
     def _answer_failed(self, message: str) -> None:
         self.worker = None
