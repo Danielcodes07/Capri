@@ -19,6 +19,7 @@ Run `20261226-194930`: goal *"Approve invoice INV-1042 for Northwind Traders"* o
 
 ## Setup used for these numbers
 
+- Platform: Capri is built for Windows 10 and 11 only; these numbers were measured on the machine below
 - Backend: real visible screen (pyautogui clicks, mss screenshots)
 - Machine: Windows 11 (10.0.26120), AMD64, CPU `Intel64 Family 6 Model 140 Stepping 1, GenuineIntel`, GPU offload: False
 - VisionPsy2: `VisionPsy2-850M-q4_k_m-imat.gguf` + `mmproj-VisionPsy2-850M-q8.gguf` on llama.cpp `b11938`, temperature 0.0, seed 1042

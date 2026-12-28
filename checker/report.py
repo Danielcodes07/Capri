@@ -253,6 +253,7 @@ def build(run_dir: Path) -> str:
         for result in report["extra_repeats"]:
             out.append(f"| {result['repeat']} | {result['verdict']} | {result['wrong_clicks']} | {result['seconds']} |")
     out += ["", "## Setup used for these numbers", "",
+            "- Platform: Capri is built for Windows 10 and 11 only; these numbers were measured on the machine below",
             f"- Backend: {manifest.get('backend', 'unknown')}",
             f"- Machine: {manifest.get('os', '?')}, {manifest.get('machine', '?')}, CPU `{manifest.get('cpu', '?')}`, "
             f"GPU offload: {manifest.get('gpu_flag', False)}",
