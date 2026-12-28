@@ -1,6 +1,4 @@
-"""Edge pulse: Lagoon-coloured waves rolling around the screen edge when the pop-up opens.
-
-A click-through window over the usable area, shown after the screenshot and hidden before any recapture.
+"""Edge pulse: click-through waves rolling around the screen edge while the pop-up is open.
 """
 from __future__ import annotations
 

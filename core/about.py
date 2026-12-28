@@ -25,12 +25,14 @@ ABOUT_QUESTION = re.compile(
 
 ABOUT_CAPRI = """**Here's what I can do:**
 
-**Answer questions about your screen**
-- Ask about anything you can see: "what does this error mean?", "summarise this page", "which invoice is due first?"
+**Answer questions**
+- Ask me anything; I answer from what I know.
+- Turn on **Live** (next to the circle button) and I read your screen to answer: "what does this error mean?", \
+"summarise this page".
 - Ask follow-ups like "and the second one?". I remember your last few questions for 10 minutes.
-- Click the circle button and draw around something to ask about just that part.
+- Click the circle button and draw around something to ask about just that part (works with Live off too).
 - Attach an image or PDF with **+**, by dragging it onto me, or with Ctrl+V.
-- If a question needs the internet, like what a word means or what an app is, I search the web in your browser.
+- If I can't answer, or you circle something and ask what it is, I search the web in your browser.
 
 **Do things on your computer**
 - Open apps, folders, desktop files and websites: "open Word", "open Downloads", "go to youtube.com"

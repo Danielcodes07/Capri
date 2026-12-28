@@ -19,6 +19,10 @@ from assistant.win_focus import force_foreground
 INPUT_MAX_LINES = 5
 ANSWER_MIN_HEIGHT = 28
 COPY_FEEDBACK_MS = 1500
+LIVE_HINTS = {
+    False: "Live Mode is off: Capri answers without reading your screen. Turn it on to ask about your screen",
+    True: "Live Mode is on: Capri reads your screen with VisionPsy2 to answer",
+}
 FULL_CONTROL_HINTS = {
     False: "Full control is off: Capri asks before each thing it does on your computer. Click to let it act on its own",
     True: "Full control is on: Capri acts on its own, but still asks before sign-ins, passwords, payments, "
@@ -94,6 +98,7 @@ class Popup(QWidget):
     image_pasted = Signal(QImage)
     clear_selection_requested = Signal()
     full_control_toggled = Signal(bool)
+    live_mode_toggled = Signal(bool)
     escape_pressed = Signal()
     closed = Signal()
     position_saved = Signal(object)
@@ -273,13 +278,15 @@ class Popup(QWidget):
         policy.setRetainSizeWhenHidden(True)
         self.send_btn.setSizePolicy(policy)
         self.send_btn.hide()
+        self.live_btn = ToggleSwitch("Live", LIVE_HINTS[False], self.frame)
+        self.live_btn.clicked.connect(lambda checked: self.live_mode_toggled.emit(checked))
         self.circle_btn = IconButton("circle", "Circle part of the screen", self.frame)
         self.circle_btn.clicked.connect(self.circle_requested)
         self.mic_btn = IconButton("mic", "Speak your question", self.frame)
         self.mic_btn.clicked.connect(self.mic_requested)
         row.addWidget(self.plus_btn, 0, Qt.AlignBottom)
         row.addWidget(self.input_shell, 1)
-        for button in (self.send_btn, self.circle_btn, self.mic_btn):
+        for button in (self.send_btn, self.live_btn, self.circle_btn, self.mic_btn):
             row.addWidget(button, 0, Qt.AlignBottom)
         body.addLayout(row)
         self.input.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -325,6 +332,11 @@ class Popup(QWidget):
         self.control_btn.set_on(on)
         self.control_btn.set_hint(FULL_CONTROL_HINTS[on])
         self._update_placeholder()
+
+    def set_live_mode(self, on: bool) -> None:
+        """Live Mode: questions are answered from the screen. Off: from VisionPsy2's own knowledge."""
+        self.live_btn.set_on(on)
+        self.live_btn.set_hint(LIVE_HINTS[on])
 
     def _update_placeholder(self) -> None:
         self.input.setPlaceholderText("Ask, or tell Capri what to do…")

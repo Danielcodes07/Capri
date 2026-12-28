@@ -304,13 +304,39 @@ class DragBar(QWidget):
         self.setToolTip("Drag to move. Double-click to reset the position.")
         self._origin: QPointF | None = None
 
+    HANDLE_W, HANDLE_H = 48, 5
+
+    def handle_rect(self) -> QRectF:
+        """Centred on the whole pop-up, not on this bar (the buttons sit to its right)."""
+        parent = self.parentWidget()
+        centre = parent.width() / 2 - self.x() if parent is not None else self.width() / 2
+        centre = min(max(centre, self.HANDLE_W / 2), self.width() - self.HANDLE_W / 2)
+        return QRectF(centre - self.HANDLE_W / 2, (self.height() - self.HANDLE_H) / 2, self.HANDLE_W, self.HANDLE_H)
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        handle = QRectF(self.width() / 2 - 22, self.height() / 2 - 2, 44, 4)
+        color = QColor(theme.TEXT if self.underMouse() or self._origin is not None else theme.TEXT_MUTED)
+        color.setAlphaF(0.75 if self.underMouse() or self._origin is not None else 0.45)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(theme.PANEL_BORDER))
-        p.drawRoundedRect(handle, 2, 2)
+        p.setBrush(color)
+        p.drawRoundedRect(self.handle_rect(), self.HANDLE_H / 2, self.HANDLE_H / 2)
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        self.update()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.update()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        self.update()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:

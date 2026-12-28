@@ -1,7 +1,6 @@
 """Open websites, web searches, apps and folders through the operating system: faster and surer than finding an icon.
 
-Only http and https addresses are opened. Apps are found by name in the installed-apps list (the Start menu's
-"All apps"), then among the files and shortcuts on the desktop; nothing is guessed when two match.
+Only http(s) addresses are opened. Apps come from the installed-apps list, then the desktop; two matches = no guess.
 """
 from __future__ import annotations
 
@@ -45,7 +44,7 @@ BROWSERS = {"chrome": "chrome.exe", "google chrome": "chrome.exe", "edge": "msed
 URL_LIKE = re.compile(r"^(?:https?://)?(?:www\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)*\.[a-z]{2,}"
                       r"(?::\d{1,5})?(?:[/?#]\S*)?$", re.IGNORECASE)
 DESKTOP_APP_SUFFIXES = (".lnk", ".exe", ".appref-ms")
-# endings that make "budget.xlsx" a file name, not a web address (a few, like .zip and .mov, are also real domains)
+# endings that make "budget.xlsx" a file name, not a web address
 FILE_ENDINGS = {"doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "pdf", "txt", "rtf", "odt", "ods", "png", "jpg",
                 "jpeg", "gif", "bmp", "webp", "svg", "mp3", "wav", "mp4", "mov", "mkv", "avi", "zip", "rar", "7z",
                 "exe", "msi", "lnk", "py", "js", "json", "md", "html", "htm", "psd", "ai", "epub"}  # opening these starts a program
@@ -152,8 +151,8 @@ def match_app(name: str, apps: dict[str, str], skip_helpers: bool = True) -> tup
 
 
 class Launcher:
-    """Finds and opens things. The app list is read once (about 1.5 s on Windows) and again when a name isn't in it,
-    in case that read failed or the app was installed since. The desktop is listed fresh each time (milliseconds)."""
+    """Finds and opens things. The app list is read once and re-read when a name is missing; the desktop is
+    listed fresh each time."""
 
     def __init__(self) -> None:
         self._apps: dict[str, str] | None = None
@@ -262,8 +261,8 @@ def _same(a: Path, b: Path) -> bool:
 
 
 def desktop_items() -> dict[str, str]:
-    """What's on the desktop, by the name shown under each icon: {name: full path}. Shortcuts show without their
-    .lnk/.url ending; other files keep theirs, and also answer to the name without it."""
+    """{name under the icon: full path} for the desktop. Shortcuts drop .lnk/.url; files also match without
+    their ending."""
     items: dict[str, str] = {}
     for folder in desktop_folders():
         try:

@@ -21,7 +21,7 @@ ANSWER_REQUEST = re.compile(
     r"what|why|how|who|where|when|which|is|are|does|do i|should|can i)\b", re.IGNORECASE)
 GREETING = re.compile(r"^(?:hi|hello|hey|thanks|thank you|cheers|good (?:morning|afternoon|evening)|ok|okay)\b",
                       re.IGNORECASE)
-# "write a caption", "draft a reply": Capri writes the text in its answer (it just can't type it anywhere).
+# "write a caption": Capri writes it in the answer (it can't type it anywhere).
 DRAFT_REQUEST = re.compile(r"^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:write|compose|draft|rewrite|rephrase)\b",
                            re.IGNORECASE)
 TYPE_PLACE = re.compile(r"\b(?:in|into|inside)\s+(?:the\s+|my\s+|this\s+)?[\w ]*?(?:box|field|bar|input|form|"

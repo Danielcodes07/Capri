@@ -1,8 +1,7 @@
 """Turn dropped, picked or pasted files into what VisionPsy2 reads.
 
-Images go straight through (downscaled if huge). A PDF with a text layer is sent as its text, which is much
-faster to read; a scanned PDF is rendered page by page. Either way the label says which pages are included.
-.docx is converted with LibreOffice when it is installed.
+Images go straight through. A PDF with text is sent as text (faster); a scanned PDF as page images.
+.docx is converted with LibreOffice when installed.
 """
 from __future__ import annotations
 

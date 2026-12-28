@@ -49,8 +49,8 @@ class Models:
         return LlmPlanner(ensure_server=self.ensure_planner) if self.planner is not None else RuleBasedPlanner()
 
     def restart_vision(self) -> None:
-        """Drop a screenshot the server is still reading by restarting it (about 2 s) instead of waiting for the read
-        (up to 20 s). Requests sent meanwhile wait for the restart. Only for a server Capri started itself."""
+        """Restart the server (about 2 s) rather than wait for a screenshot read to finish (up to 20 s).
+        Requests sent meanwhile wait. Only for a server Capri started."""
         if not self.vision.started_by_us:
             return
         vision_client.hold_requests()

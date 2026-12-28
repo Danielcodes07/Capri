@@ -1,14 +1,8 @@
-"""The agent: Capri acts on the user's own screen, behind safety rules.
+"""The agent: Capri acts on the user's screen, behind safety rules.
 
-- Started when a message asks for an action (core/route.py); a question is answered and never acts.
-- Ask every step (default): each action is described (and highlighted on screen when it has a place) and waits for
-  Enter (approve) or Esc (cancel). Full control: acts without asking, except sign-ins, passwords, payments,
-  sending, deleting and installing, which always ask.
-- No answer before the timeout = cancel. Never auto-approves a sensitive step.
-- Esc, the stop hotkey, the Stop button or the pyautogui corner failsafe stop it; the pop-up is ready for a new
-  request at once, and anything the stopped run still reports is ignored.
-- It can't type text: it says so and suggests what it can do instead.
-- STOP from VisionPsy2 always wins. Logs go to runs/live/ (screenshot saving can be turned off).
+Each step waits for Enter (approve) or Esc; no answer means cancel. Full control skips that, except for sign-ins,
+passwords, payments, sending, deleting and installing. Esc, the stop hotkey or Stop end a run at once.
+STOP from VisionPsy2 always wins. Logs go to runs/live/.
 """
 from __future__ import annotations
 

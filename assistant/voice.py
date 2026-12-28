@@ -22,7 +22,7 @@ NO_SPEECH_TIMEOUT_S = 6.0
 MAX_RECORDING_S = 20.0
 TARGET_PEAK = 0.9
 BEAM_SIZE = 5
-# Tells Whisper what kind of speech to expect, so short commands come out as words a user would say to Capri.
+# Tells Whisper what kind of speech to expect.
 CONTEXT_PROMPT = ("Questions and commands for a computer assistant, such as: What is the main heading on this screen? "
                   "Open Word. Click Downloads. Close Notepad. Search YouTube for music.")
 
@@ -60,8 +60,7 @@ def whisper_model():
 
 
 def transcribe(audio: np.ndarray, language: str = "en") -> str:
-    """Speech to text. A fixed language avoids short clips being heard as another language; a beam search and a
-    short context prompt make commands come out right more often."""
+    """Speech to text. A fixed language, beam search and a context prompt keep short commands accurate."""
     audio = np.asarray(audio, dtype=np.float32)
     peak = float(np.max(np.abs(audio))) if audio.size else 0.0
     if 0.0 < peak < TARGET_PEAK:

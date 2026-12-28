@@ -137,9 +137,8 @@ class LiquidGlass:
 
     def render(self, x: float, y: float, w: float, h: float, radius: float, seconds: float,
                strength: float = 1.0) -> np.ndarray | None:
-        """The refracted panel as an H x W x 3 uint8 image (half resolution; draw it stretched over the
-        panel). (x, y, w, h, radius) are logical px relative to the backdrop's top-left corner;
-        `strength` scales the ripples (calm water is weaker)."""
+        """The refracted panel as a half-resolution H x W x 3 uint8 image. (x, y, w, h, radius) are logical px
+        from the backdrop's top-left; `strength` scales the ripples."""
         if self._backdrop is None:
             return None
         s = self._scale

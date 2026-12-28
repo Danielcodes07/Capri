@@ -96,3 +96,29 @@ def test_copy_puts_plain_answer_text_on_the_clipboard(pop, app):
     assert pop.copy_btn.icon == "check"
     pop._reset_copy()
     assert pop.copy_btn.icon == "copy" and pop.copy_btn.hint == "Copy the answer"
+
+
+def test_live_switch_sits_next_to_the_circle_button(pop):
+    row = [pop.input_row.itemAt(i).widget() for i in range(pop.input_row.count())]
+    assert row.index(pop.live_btn) + 1 == row.index(pop.circle_btn)
+    pop.set_live_mode(True)
+    assert pop.live_btn.isChecked() and "on" in pop.live_btn.hint
+    pop.set_live_mode(False)
+    assert not pop.live_btn.isChecked() and "off" in pop.live_btn.hint
+
+
+def test_drag_handle_is_centred_on_the_popup(pop, monkeypatch):
+    monkeypatch.setattr(placement, "popup_width", lambda *_: 960)  # half of a 1920 px screen
+    pop.relayout()
+    QApplication.processEvents()
+    handle = pop.drag.handle_rect()
+    centre = pop.drag.mapTo(pop.frame, handle.center().toPoint()).x()
+    assert abs(centre - pop.frame.width() / 2) <= 1
+
+
+def test_drag_handle_never_runs_under_the_buttons_on_a_narrow_popup(pop, monkeypatch):
+    monkeypatch.setattr(placement, "popup_width", lambda *_: 560)
+    pop.relayout()
+    QApplication.processEvents()
+    handle = pop.drag.handle_rect()
+    assert handle.left() >= 0 and handle.right() <= pop.drag.width()

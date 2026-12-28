@@ -12,7 +12,8 @@ from PySide6.QtCore import QThread, Signal
 from agent.runner import Models
 from core.errors import CapriError, Code
 from core.vision_client import Cancel, VisionClient
-from core.web_lookup import TERM_PROMPT, clean_term, needs_web, points_at_screen, search_query
+from core.web_lookup import (SCREEN_CHECK_GRAMMAR, SCREEN_CHECK_PROMPT, TERM_PROMPT, about_screen, clean_term,
+                              could_not_answer, needs_fresh, points_at_screen, search_query)
 
 log = logging.getLogger("capri.assistant")
 
@@ -22,17 +23,22 @@ ANSWER_RULES = (
     "- Quote names, labels and numbers exactly as written.\n"
     "{where}"
     "- For how-to questions, give short numbered steps.\n"
-    "- If the answer is not {source_short}, say so. Never guess."
+    "- If {unknown}, say so. Never guess."
 )
 ASSISTANT_INSTRUCTIONS = (
     "You are Capri, a helpful assistant that can see what the user sees. Answer the user's question from the "
     "image{plural}." + ANSWER_RULES.format(
         where="- If asked where something is, say where on the screen it is.\n",
-        source_short="visible or the text is too small to read")
+        unknown="the answer is not visible or the text is too small to read")
 )
 DOCUMENT_INSTRUCTIONS = (
     "You are Capri, a helpful assistant. Answer the user's question from the document text below."
-    + ANSWER_RULES.format(where="", source_short="in the document")
+    + ANSWER_RULES.format(where="", unknown="the answer is not in the document")
+)
+# Live Mode off: no screenshot, so the screen can't colour answers to questions that aren't about it.
+KNOWLEDGE_INSTRUCTIONS = (
+    "You are Capri, a helpful assistant. Answer the user's question from your own knowledge." + ANSWER_RULES.format(
+        where="", unknown="you don't know, or the question is about something on the user's screen (you can't see it)")
 )
 HISTORY_NOTE = ("Use the earlier questions and answers for context. If they disagree with what is shown now, "
                 "trust what is shown now.\n")
@@ -63,8 +69,8 @@ class Conversation:
 
     @staticmethod
     def _key(context: AskContext | None) -> tuple[str, ...]:
-        if context is None or context.kind == "screen":
-            return ("screen",)  # a new screenshot of the same screen keeps the conversation
+        if context is None or context.kind in ("screen", "knowledge"):
+            return ("screen",)  # a new screenshot, or switching Live Mode, keeps the conversation
         return (context.kind, context.label)
 
     def fresh_for(self, context: AskContext | None) -> None:
@@ -98,6 +104,8 @@ def context_prompt(context: AskContext) -> str:
     """The first message: what to look at. The question follows as its own message, so this part can be pre-read."""
     if context.text:
         prompt = DOCUMENT_INSTRUCTIONS
+    elif not context.images:
+        prompt = KNOWLEDGE_INSTRUCTIONS
     else:
         prompt = ASSISTANT_INSTRUCTIONS.format(plural="s" if len(context.images) > 1 else "")
     if context.note:
@@ -158,8 +166,8 @@ class ModelStarter(QThread):
 
 
 class AnswerWorker(QThread):
-    """Streams the answer. If VisionPsy2 couldn't answer a question the internet can, it also works out what to
-    search for (`search`), asking VisionPsy2 to name the word or app first when the question only points at it."""
+    """Streams the answer, then decides whether to search the web (`search`): when VisionPsy2 couldn't answer a
+    question that isn't about the screen, or a circled thing was asked about (VisionPsy2 names it first)."""
     chunk = Signal(str)
     searching = Signal()
     done = Signal()
@@ -177,6 +185,8 @@ class AnswerWorker(QThread):
         self.web_fallback = web_fallback
         self.search: str | None = None  # what to search the web for, if the answer needs the internet
         self.search_unclear = False  # it does, but VisionPsy2 couldn't say which word or app was meant
+        self.answered = True  # False if VisionPsy2 said it couldn't answer
+        self.needs_live = False  # Live Mode is off and the question needs the screen
         self._token = Cancel()
 
     def cancel(self) -> bool:
@@ -197,7 +207,7 @@ class AnswerWorker(QThread):
                     return
                 self.pieces.append(piece)
                 self.chunk.emit(piece)
-            if self.web_fallback and not self._token.is_set():
+            if not self._token.is_set():
                 self._plan_search(history)
             if not self._token.is_set():
                 self.done.emit()
@@ -212,18 +222,44 @@ class AnswerWorker(QThread):
 
     def _plan_search(self, history: list[tuple[str, str]]) -> None:
         answer = "".join(self.pieces)
-        if not needs_web(self.question, answer):
+        self.answered = not could_not_answer(answer)
+        if self.context.kind == "knowledge":  # Live Mode off
+            if points_at_screen(self.question):
+                self.needs_live = True  # there's no screen to point at, so any answer would be a guess
+                return
+            if self.answered:
+                if self.web_fallback and needs_fresh(self.question):
+                    self.search = search_query(self.question)
+                return
+            if about_screen(self.question) or self._needs_screen():
+                self.needs_live = True
+            elif self.web_fallback:
+                self.search = search_query(self.question)
             return
-        if not points_at_screen(self.question):
-            self.search = search_query(self.question)
+        if not self.web_fallback:
             return
+        if points_at_screen(self.question):
+            # a circled thing is looked up even when answered: the screen rarely explains it
+            if not self.answered or self.context.kind == "selection":
+                term = self._name_it(history, answer)
+                if term:
+                    self.search = search_query(self.question, term)
+                elif not self.answered:
+                    self.search_unclear = True
+            return
+        if self.answered or about_screen(self.question) or self._needs_screen():
+            return
+        self.search = search_query(self.question)
+
+    def _name_it(self, history: list[tuple[str, str]], answer: str) -> str | None:
         self.searching.emit()
         turns = history + [(question_message(self.question, bool(history)), answer)]
         raw = "".join(VisionClient(cancel=self._token).stream(
             self.context.images, context_prompt(self.context), max_tokens=TERM_MAX_TOKENS, history=turns,
             follow_up=TERM_PROMPT))
-        term = clean_term(raw)
-        if term:
-            self.search = search_query(self.question, term)
-        else:
-            self.search_unclear = True
+        return clean_term(raw)
+
+    def _needs_screen(self) -> bool:
+        reply = VisionClient(cancel=self._token).ask([], SCREEN_CHECK_PROMPT.format(question=self.question),
+                                                     max_tokens=2, grammar=SCREEN_CHECK_GRAMMAR)
+        return reply.text.strip().lower() != "no"

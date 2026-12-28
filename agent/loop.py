@@ -1,7 +1,5 @@
 """The computer-use loop: look -> mark -> ask VisionPsy2 -> plan -> act -> look.
-
-STOP from VisionPsy2 always wins. A click that may already have happened is
-never retried. Every step leaves screenshots and raw answers in the run folder.
+STOP always wins, a click that may have happened is never retried, and every step is logged.
 """
 from __future__ import annotations
 

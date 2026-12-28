@@ -69,3 +69,11 @@ def test_question_message_says_to_trust_the_screen_only_when_there_is_history():
     assert question_message("why?", False) == "Question: why?"
     with_history = question_message("why?", True)
     assert with_history.endswith("Question: why?") and "trust what is shown now" in with_history
+
+
+def test_switching_live_mode_keeps_the_conversation():
+    chat = Conversation(Clock())
+    chat.fresh_for(screen())
+    chat.add("q", "a")
+    chat.fresh_for(AskContext(kind="knowledge", label=""))
+    assert chat.turns() == [("q", "a")]

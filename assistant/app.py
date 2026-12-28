@@ -33,6 +33,8 @@ from core.screen import capture, changed_percent
 log = logging.getLogger("capri.assistant")
 INSTANCE_KEY = f"capri-assistant-{getpass.getuser()}"
 SAME_SCREEN_PERCENT = 0.3  # below this, Send keeps the screenshot that was already read
+LIVE_OFF_LABEL = "Live Mode off: not reading your screen"
+DEFAULT_KINDS = ("screen", "knowledge")  # what Capri uses when nothing is attached or circled
 
 
 def pil_to_pixmap(image: Image.Image) -> QPixmap:
@@ -99,6 +101,7 @@ class Assistant(QObject):
         self.full_screen: Image.Image | None = None
         self.worker: AnswerWorker | None = None
         self.conversation = Conversation()
+        self.live_mode = bool(self.settings.get("live_mode", False))
         self._retired: list[AnswerWorker] = []  # stopped answers still winding down; kept so Qt doesn't delete them
         self.agent = None
         self.front_window = None  # the window in front when Capri opened: where agent keys and scrolling go
@@ -129,6 +132,8 @@ class Assistant(QObject):
         p.stop_requested.connect(self.stop_current)
         p.approve_requested.connect(lambda: self.agent is not None and self.agent.approve_current())
         p.full_control_toggled.connect(self.set_full_control)
+        p.live_mode_toggled.connect(self.set_live_mode)
+        p.set_live_mode(self.live_mode)
         p.set_full_control(self.settings.get("agent_confirm") == "full_control")
         p.position_saved.connect(lambda anchor: user_settings.save({"popup_position": list(anchor) if anchor else None}))
         stored = self.settings.get("popup_position")
@@ -222,6 +227,8 @@ class Assistant(QObject):
             self.popup.set_backdrop(None)
             self.context = None
             self.popup.set_context("Using: nothing (screen capture failed)", None, False)
+            if not self.live_mode:
+                self.use_full_screen()
             self.popup.show_message(error.user_message)
         if self.model_error:
             self.popup.set_status("Model failed to start", error=True)
@@ -274,6 +281,11 @@ class Assistant(QObject):
         return True
 
     def use_full_screen(self, refresh_view: bool = True, preread: bool = True) -> None:
+        """Back to the default context: the full screen in Live Mode, otherwise no screen at all."""
+        if not self.live_mode:
+            self.context = AskContext(kind="knowledge", label=LIVE_OFF_LABEL)
+            self.popup.set_context(LIVE_OFF_LABEL, None, False)
+            return
         if self.full_screen is None:
             return
         self.context = AskContext(kind="screen", label="Using: full screen", images=[self.full_screen])
@@ -302,7 +314,7 @@ class Assistant(QObject):
                 if changed is None or changed > SAME_SCREEN_PERCENT:
                     self.full_screen = fresh
                     self.popup.set_backdrop(fresh)
-                    if self.context is None or self.context.kind == "screen":
+                    if self.context is None or self.context.kind in DEFAULT_KINDS:
                         self.use_full_screen(preread=preread)
             except CapriError as error:
                 self.popup.show_message(error.user_message)
@@ -316,7 +328,7 @@ class Assistant(QObject):
 
     def on_send(self, text: str) -> None:
         """One box for everything: answer from the screen or file, act on the computer, or say why not."""
-        attached = self.context is not None and self.context.kind != "screen"
+        attached = self.context is not None and self.context.kind not in DEFAULT_KINDS
         can_plan = getattr(self.models, "planner", None) is not None
         self.conversation.fresh_for(self.context)
         decision = route(text, attached=attached, can_plan=can_plan, in_conversation=bool(self.conversation.turns()))
@@ -336,7 +348,7 @@ class Assistant(QObject):
         if self.model_error:
             self.popup.show_message(self.model_error)
             return
-        if self.context is None or self.context.kind == "screen":
+        if self.live_mode and (self.context is None or self.context.kind == "screen"):
             self.recapture_then(lambda: self._ask(question))
         else:
             self._ask(question)
@@ -376,6 +388,10 @@ class Assistant(QObject):
 
     def _search_instead(self, worker: AnswerWorker) -> None:
         """The answer needed the internet: open a web search in the default browser and say so under the answer."""
+        if worker.needs_live:
+            self.popup.append_answer("\n\n*To answer questions about your screen, turn on **Live** next to the circle "
+                                     "button, or circle the part you mean.*")
+            return
         if worker.search_unclear:
             self.popup.append_answer("\n\n*To search the web for it, circle the word or name with the circle button "
                                      "and ask again.*")
@@ -384,8 +400,12 @@ class Assistant(QObject):
             return
         try:
             Launcher().open_url(search_url(worker.search))
-            note = (f"I couldn't answer that from the screen, so I searched the web for “{worker.search}” "
-                    "in your browser.")
+            if not worker.answered:
+                note = f"I couldn't answer that myself, so I searched the web for “{worker.search}” in your browser."
+            elif worker.context.kind == "knowledge":
+                note = f"My facts may be out of date, so I also searched the web for “{worker.search}”."
+            else:
+                note = f"To learn more, I searched the web for “{worker.search}” in your browser."
         except LaunchError:
             note = f"I couldn't open a web browser to search for “{worker.search}”."
         self.popup.append_answer(f"\n\n*{note}*")
@@ -461,6 +481,15 @@ class Assistant(QObject):
         if self.agent is None:
             self.agent = LiveAgent(self)  # starts reading the app list, so the first "open …" is quick
         return self.agent
+
+    def set_live_mode(self, on: bool) -> None:
+        self.live_mode = on
+        self.settings = user_settings.save({"live_mode": on})
+        self.popup.set_live_mode(on)
+        if self.context is None or self.context.kind in DEFAULT_KINDS:
+            if not on and self.prereader.cancel():
+                self.models.restart_vision()  # drop a screenshot read that is no longer needed
+            self.use_full_screen()
 
     def set_full_control(self, on: bool) -> None:
         self.settings = user_settings.save({"agent_confirm": "full_control" if on else "every_step"})

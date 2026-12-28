@@ -3,10 +3,8 @@
   python scripts/replay.py --dry-run                 latest run folder, all scenarios
   python scripts/replay.py --dry-run RUN_DIR --scenario stop_ambiguous
 
-The screen is replaced by the run's saved screenshots: step 1 until the agent
-"acts", then step 2. Clicks go to a recorder that never touches the mouse, so
-reviewers can check the decisions without granting any OS permissions.
-Results go to runs/_replay/<timestamp>/ and are compared with the original run.
+Saved screenshots stand in for the screen and clicks go to a recorder, so decisions can be checked
+without touching the mouse. Results go to runs/_replay/<timestamp>/, compared with the original run.
 """
 from __future__ import annotations
 

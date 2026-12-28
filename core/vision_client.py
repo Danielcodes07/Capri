@@ -120,7 +120,7 @@ def encode_image(image: Image.Image, max_side: int = config.MAX_MODEL_IMAGE_SIDE
 
 
 class VisionClient:
-    # Answers are deterministic (temperature 0, fixed seed), so the same question on the same image is asked once.
+    # Temperature 0 and a fixed seed: the same question on the same image is asked once.
     _memory: OrderedDict[str, VisionAnswer] = OrderedDict()
     _memory_lock = threading.Lock()
 
