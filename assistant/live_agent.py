@@ -68,6 +68,22 @@ class Highlight(QWidget):
         p.drawRoundedRect(QRectF(self.rect()).adjusted(3, 3, -3, -3), 8, 8)
 
 
+class OutOfTheWay:
+    """Hides Capri's pop-up and outline before each click, key press or scroll, so a click can't land on Capri
+    (it grows over the middle of the screen while asking) and keys reach the app being worked on."""
+
+    def __init__(self, inner, hide, show):
+        self.inner, self.hide, self.show = inner, hide, show
+        self.name = getattr(inner, "name", "real")
+
+    def perform(self, kind, capture, px, py, text=""):
+        self.hide()
+        try:
+            return self.inner.perform(kind, capture, px, py, text)
+        finally:
+            self.show()
+
+
 class UiBridge(QObject):
     # each signal carries the AgentThread that sent it, so a stopped run can't change the pop-up
     hide_ui = Signal(object)
@@ -122,7 +138,8 @@ class AgentThread(QThread):
         if not live.assistant.starter.is_ready.wait(600):
             return {"status": "error", "reason": "the model did not finish loading"}
         try:
-            executor = RealExecutor()
+            executor = OutOfTheWay(RealExecutor(), lambda: live.hide_for_action(self),
+                                   lambda: live.bridge.show_ui.emit(self))
         except Exception as error:
             return {"status": "error", "reason": f"cannot control the mouse: {error}"}
         steps = self.steps
@@ -265,6 +282,15 @@ class LiveAgent:
         self._approved = True
         self._decision.set()
         return True
+
+    def hide_for_action(self, thread: AgentThread) -> None:
+        if thread.stop_flag.is_set():
+            raise CapriError(Code.INTERRUPTED, "stopped")
+        self._ui_hidden.clear()
+        self.bridge.hide_ui.emit(thread)
+        self._ui_hidden.wait(3)
+        if thread.stop_flag.is_set():
+            raise CapriError(Code.INTERRUPTED, "stopped")
 
     def capture_without_ui(self, thread: AgentThread) -> Capture:
         if thread.stop_flag.is_set():

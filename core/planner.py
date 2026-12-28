@@ -41,6 +41,10 @@ PRONOUNS = {"it", "this", "that", "them", "here", "there", "me"}
 OPENS_ITEM = re.compile(r"\b(?:desktop|app|application|program)\b", re.IGNORECASE)  # "click the Word desktop icon"
 PLACE_PHRASE = re.compile(r"\s+(?:on|in|from|at)\s+(?:the\s+|my\s+)?(?:desktop|taskbar|task bar|screen|dock|"
                           r"start menu|toolbar|menu bar|sidebar|page|window)$", re.IGNORECASE)
+# "No on that VLC pop up", "OK in the message box": the label is what comes before.
+CONTAINER_PHRASE = re.compile(r"\s+(?:on|in|inside|from|of)\s+(?:the\s+|that\s+|this\s+|my\s+)?(?:[\w.'-]+\s+){0,4}?"
+                              r"(?:pop[\s-]?up|dialog(?:\s+box)?|message(?:\s+box)?|prompt|notification|alert|"
+                              r"banner|window|box)\b.*$", re.IGNORECASE)
 NAMED_ITEM = re.compile(r"^(?:desktop\s+)?(?:icon|shortcut|button|app|application|program|link|tab|item|option)\s+"
                         r"(?:for|of|labell?ed|called|named|that says|saying)\s+(.+)$", re.IGNORECASE)
 QUOTED = re.compile(r"(?:^|\s)[\"“'‘]([^\"”'’]{1,60})[\"”'’](?=$|\s|[.,!?])")
@@ -154,7 +158,7 @@ def goal_candidates_rules(goal: str) -> list[Target]:
         rest = _strip_phrases(after_verb, LEADING_FILLER, at_start=True)  # the label itself was e.g. "Now"
     if not rest or rest.lower() in PRONOUNS:
         return []
-    cleaned = _strip_phrases(PLACE_PHRASE.sub("", rest), ITEM_WORDS, at_start=False)
+    cleaned = _strip_phrases(CONTAINER_PHRASE.sub("", PLACE_PHRASE.sub("", rest)), ITEM_WORDS, at_start=False)
     cleaned = _strip_phrases(cleaned, LEADING_FILLER, at_start=True)
     if action == "click" and cleaned.lower() != rest.lower() and OPENS_ITEM.search(rest):
         action = "double_click"  # "the Word desktop icon", "the Word app": opened, not just selected

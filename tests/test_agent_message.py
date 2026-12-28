@@ -2,6 +2,8 @@
 import os
 import threading
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from assistant import live_agent  # noqa: E402
@@ -189,3 +191,34 @@ def test_a_request_with_nothing_to_do_on_the_computer_is_answered_instead():
     agent.thread = thread
     agent._finished(thread, {"status": "answer_instead"})
     assert asked == ["what's the weather like in this picture"]
+
+
+def test_capri_steps_out_of_the_way_before_every_click_key_or_scroll():
+    events = []
+
+    class Inner:
+        name = "real"
+
+        def perform(self, kind, capture, px, py, text=""):
+            events.append(kind)
+
+    executor = live_agent.OutOfTheWay(Inner(), lambda: events.append("hide"), lambda: events.append("show"))
+    for kind in ("click", "key", "scroll"):
+        executor.perform(kind, None, 1, 1)
+    assert events == ["hide", "click", "show", "hide", "key", "show", "hide", "scroll", "show"]
+    assert executor.name == "real"
+
+
+def test_capri_comes_back_even_if_the_action_fails():
+    events = []
+
+    class Broken:
+        name = "real"
+
+        def perform(self, *args, **kwargs):
+            raise RuntimeError("mouse error")
+
+    executor = live_agent.OutOfTheWay(Broken(), lambda: events.append("hide"), lambda: events.append("show"))
+    with pytest.raises(RuntimeError):
+        executor.perform("click", None, 1, 1)
+    assert events == ["hide", "show"]
