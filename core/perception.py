@@ -35,8 +35,6 @@ TILE_GRID = 3
 SHEET_SIZE = 12               # boxes per grid question
 MIN_OUTLINED_FOR_SHEET = 24   # outlined buttons are quick to check one by one; the grid only pays on busy pages
 MIN_ITEMS_FOR_SHEET = 4       # borderless items (desktop icons) are slow to check one by one
-TYPED_SIDE_PAD = 300          # a box's label may sit beside the input, so look either side of it
-TYPED_CHECK_CHARS = 30
 StopReason = Literal["not_found", "ambiguous", "unreadable", "disagreement", "invalid_answer"]
 
 
@@ -315,20 +313,6 @@ class Perceiver:
             parse_yes_no, step, max_tokens=2, grammar=GRAMMAR_YES_NO,
         )
 
-
-    def typed_confirmed(self, image: Image.Image, box: marks_mod.Box, text: str, step: int) -> bool | None:
-        """After typing into a box: is the text there? Looks at the box and some space either side of it."""
-        x0, y0 = max(0, box.x - TYPED_SIDE_PAD), max(0, box.y - 12)
-        x1, y1 = min(image.width, box.x + box.w + TYPED_SIDE_PAD), min(image.height, box.y + box.h + 12)
-        piece = marks_mod.crop(image, marks_mod.Box(x0, y0, x1 - x0, y1 - y0), zoom_to=VERIFY_CROP_ZOOM)
-        self.log.crop_image("typed", piece)
-        shown = text if len(text) <= TYPED_CHECK_CHARS else text[:TYPED_CHECK_CHARS]
-        return self.ask(
-            "typed_check", [piece],
-            f"Does this text box show the text '{shown}'? Answer yes or no.",
-            f"Is '{shown}' written in this box? Reply with one word: yes or no.",
-            parse_yes_no, step, max_tokens=2, grammar=GRAMMAR_YES_NO,
-        )
 
     def opened_confirmed(self, image: Image.Image, target: Target, step: int) -> bool | None:
         """After a double-click (open) or right-click (menu), ask about the whole new screen."""

@@ -124,7 +124,7 @@ def _docx_to_pdf(path: Path) -> Path:
         raise FileError(".docx needs LibreOffice installed. Save the document as PDF and add that instead.")
     out_dir = Path(tempfile.mkdtemp(prefix="capri-docx-"))
     result = subprocess.run([office, "--headless", "--convert-to", "pdf", "--outdir", str(out_dir), str(path)],
-                            capture_output=True, timeout=120)
+                            capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     pdf = out_dir / (path.stem + ".pdf")
     if result.returncode != 0 or not pdf.exists():
         raise FileError(f"LibreOffice could not convert {path.name} to PDF.")

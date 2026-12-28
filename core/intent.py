@@ -13,42 +13,33 @@ from urllib.parse import urlsplit
 
 from core.launcher import BROWSERS, SEARCH_URLS, SITES, LaunchError, looks_like_url, normalize_url, search_site_of
 from core.planner import POLITE_PREFIXES, POLITE_SUFFIXES, VERB_PHRASES, _strip_phrases, goal_candidates_rules
-from core.safety import is_secret_field, sensitive_reason
+from core.safety import sensitive_reason
 
 MAX_PLAN_STEPS = 6
 MAX_SCROLLS = 10
-CAPABILITY = ("In agent mode I can open apps, folders and websites, search the web, click things on screen, type "
-              "into boxes, press Enter and common shortcuts, scroll, and switch, minimise, maximise or close windows.")
-EXAMPLES = ("Try `open Word`, `go to youtube.com`, `search YouTube for cats`, `click Submit`, "
-            "`type hello in the search box` or `close Notepad`.")
+CAPABILITY = ("In agent mode I can open apps, folders and websites, search the web, click things on screen, press "
+              "Enter and common shortcuts, scroll, and switch, minimise, maximise or close windows.")
+EXAMPLES = ("Try `open Word`, `go to youtube.com`, `search YouTube for cats`, `click Submit`, `press enter` "
+            "or `close Notepad`.")
 
-StepKind = Literal["click", "type", "open_url", "search", "open_app", "window", "key", "scroll"]
+StepKind = Literal["click", "open_url", "search", "open_app", "window", "key", "scroll"]
 
 
 @dataclass(frozen=True)
 class Step:
     kind: StepKind
-    said: str                      # the user's words for this step (a secret is never kept here)
-    target: str = ""               # click: the goal for VisionPsy2; type: the box ("" = where the cursor is);
-                                   # open_url: the address; search: the site ("" = Google); window: its name
-    text: str = ""                 # type: what to type; search: the query; window: the action; key: the keys;
-                                   # scroll: up or down
-    enter: bool = False            # type: press Enter afterwards
+    said: str                      # the user's words for this step
+    target: str = ""               # click: the goal for VisionPsy2; open_url: the address;
+                                   # search: the site ("" = Google); window: its name
+    text: str = ""                 # search: the query; window: the action; key: the keys; scroll: up or down
     browser: str = ""              # open_url / search: open in this browser instead of the default one
     names: tuple[str, ...] = ()    # open_app: names to look for, most likely first
-    window: str = ""               # type / key / scroll: the window to use ("" = the one you're working in)
-    focus_key: str = ""            # type: a shortcut that puts the cursor in the box (the address bar)
+    window: str = ""               # key / scroll: the window to use ("" = the one you're working in)
     amount: int = 1                # scroll: how many steps of 5 lines
     sensitive: str = ""            # why this step always needs approval ("" = it doesn't)
-    secret: bool = False           # type: a password or code, never shown or logged
 
     def describe(self) -> str:
-        """One plain line for the pop-up and the logs. Secrets are replaced by their length."""
-        if self.kind == "type":
-            where = (f" into the {self.target}" if self.target else f" into {self.window}" if self.window
-                     else " into the address bar" if self.focus_key else "")
-            what = f"the password ({len(self.text)} characters)" if self.secret else f"“{_short(self.text)}”"
-            return f"Type {what}{where}" + (" and press Enter" if self.enter else "")
+        """One plain line for the pop-up and the logs."""
         if self.kind == "open_url":
             return f"Open {display_url(self.target)}" + (f" in {self.browser.title()}" if self.browser else "")
         if self.kind == "search":
@@ -85,9 +76,10 @@ class Assessment:
 
 
 class Limit(Exception):
-    def __init__(self, message: str, suggestion: str):
+    def __init__(self, message: str, suggestion: str, after_part: str = ""):
         super().__init__(message)
         self.message, self.suggestion = message, suggestion
+        self.after_part = after_part  # replaces the suggestion when an earlier part of the request is doable
 
 
 def _short(text: str, size: int = 40) -> str:
@@ -197,28 +189,18 @@ QUESTION_START = re.compile(
 HOW_DO_I = re.compile(r"^how (?:do|can|could|should) i\s+(.+?)\??$", re.IGNORECASE)
 QUOTED_TEXT = re.compile(r"[\"“”]([^\"“”]+)[\"“”]|(?:^|\s)['‘’]([^'‘’]+)['‘’](?=$|\s|[.,!?])")
 FIELD_WORDS = r"(?:search box|search bar|search field|text box|textbox|box|field|bar|input|area|form|prompt)"
-PLACE_WORD = re.compile(r"\s+(?:in|into|inside|on)\s+", re.IGNORECASE)
-FIELD_NAMES = re.compile(r"^(?:search|address|url|email|e-mail|username|user name|password|name|subject|message|to|"
-                         r"comment|reply|title|description|note|chat|phone|first name|last name)$", re.IGNORECASE)
-ADDRESS_BAR = re.compile(r"^(?:the\s+)?(?:address|url|location|web address)(?:\s+(?:bar|box|field))?$", re.IGNORECASE)
-KNOWN_TYPING_APPS = ("notepad", "word", "wordpad", "chrome", "edge", "firefox", "excel", "outlook", "teams", "slack",
-                     "discord", "whatsapp", "terminal", "command prompt", "powershell", "code", "vs code",
-                     "visual studio code", "onenote", "powerpoint", "textedit", "notes", "sticky notes")
-TYPE_START = re.compile(r"^(?:type|write|enter|input|key in|put|insert)\s+(?P<rest>.+)$", re.IGNORECASE)
-FILL_IN = re.compile(r"^fill(?: in| out)?\s+(?P<field>.+?)\s+with\s+(?P<text>.+)$", re.IGNORECASE)
-SECRET_TEXT = re.compile(r"^(?:my|the)\s+(?P<what>password|passcode|pin|code|verification code)"
-                         r"(?:\s+(?:is|as|of))?\s*:?\s*(?P<value>.*)$", re.IGNORECASE)
-SECRET_AS = re.compile(r"^(?P<value>\S+)\s+as\s+(?:my|the)\s+(?:password|passcode|pin|code)(?P<tail>\s+.*)?$",
-                       re.IGNORECASE)
-COMPOSE = re.compile(r"^(?:a|an|the|my|some)\s+(?:\w+\s+)?(?:email|e-mail|letter|message|note|story|essay|poem|reply|"
-                     r"response|post|tweet|review|summary|report|paragraph|text|cover letter|speech)\b", re.IGNORECASE)
+KNOWN_APPS = ("notepad", "word", "wordpad", "chrome", "edge", "firefox", "excel", "outlook", "teams", "slack",
+              "discord", "whatsapp", "terminal", "command prompt", "powershell", "code", "vs code",
+              "visual studio code", "onenote", "powerpoint", "textedit", "notes", "sticky notes")
+TYPE_START = re.compile(r"^(?:type|write|enter|input|key in|put|insert|fill(?: in| out)?|compose|paste)\s+\S",
+                        re.IGNORECASE)
 SEARCH_SITE_FIRST = re.compile(r"^(?:search|look up|look for|find)\s+(?:on\s+)?(?P<site>[\w. ]+?)\s+for\s+(?P<q>.+)$",
                                re.IGNORECASE)
 SEARCH_START = re.compile(r"^(?:search(?: the web| online| the internet| google| for)*|google|bing|look up|look for|"
                           r"find(?: me)?)\s+(?P<q>.+)$", re.IGNORECASE)
 SITE_TAIL = re.compile(r"\s+(?:on|in|at|using|via)\s+", re.IGNORECASE)
 LOCAL_PLACE = re.compile(r"^(?:my\s+.+|.+\s+(?:folder|app|application|program|window)|"
-                         + "|".join(re.escape(a) for a in KNOWN_TYPING_APPS) + r"|file explorer|explorer|finder)$",
+                         + "|".join(re.escape(a) for a in KNOWN_APPS) + r"|file explorer|explorer|finder)$",
                          re.IGNORECASE)
 PLAY_START = re.compile(r"^(?:play|watch|listen to|put on|stream)\s+(?P<q>.+?)(?:\s+on\s+(?P<site>youtube|spotify))?$",
                         re.IGNORECASE)
@@ -311,80 +293,14 @@ def _quoted(text: str) -> tuple[str, str] | None:
     return inner, (text[:match.start()] + " " + text[match.end():]).strip()
 
 
-def _field_label(phrase: str) -> str:
-    return re.sub(r"^(?:the|this|that|my|a)\s+", "", phrase.strip(), flags=re.IGNORECASE).strip()
+def _is_field(place: str) -> bool:
+    return bool(re.search(rf"\b{FIELD_WORDS}$", place, re.IGNORECASE))
 
 
-def _is_field(label: str) -> bool:
-    return bool(re.search(rf"\b{FIELD_WORDS}$", label, re.IGNORECASE))
-
-
-def field_targets(field_: str) -> list[str]:
-    """Labels to look for on screen for a box: 'search box' -> 'Search', then 'Search box'."""
-    bare = re.sub(rf"\s+{FIELD_WORDS}$", "", field_, flags=re.IGNORECASE).strip()
-    labels = [bare, field_] if bare and bare.lower() != field_.lower() else [field_]
-    return [label[:1].upper() + label[1:] for label in labels if label]
-
-
-def _split_place(rest: str) -> tuple[str, str] | None:
-    """'hello in the search box' -> ('hello', 'the search box'); uses the last 'in …' that names a box or window."""
-    for match in reversed(list(PLACE_WORD.finditer(rest))):
-        place = rest[match.end():].strip()
-        label = _field_label(place)
-        if len(label.split()) <= 5 and (_is_field(label) or ADDRESS_BAR.match(label)
-                                        or label.lower() in KNOWN_TYPING_APPS or re.search(r"\swindow$", label, re.I)):
-            return rest[:match.start()].strip(), place
-    return None
-
-
-def _type_step(said: str, text: str, place: str, enter: bool = False, secret_hint: bool = False) -> Step:
-    if not text.strip():
-        raise Limit("Tell me the exact text to type.", "For example: `type \"hello\" in the search box`.")
-    label = _field_label(place) if place.strip() else ""
-    field_ = window = focus_key = ""
-    if label and ADDRESS_BAR.match(label):
-        focus_key = check_keys("ctrl+l")
-    elif label and _is_field(label):
-        field_ = label
-    elif label:
-        window = re.sub(r"\s+window$", "", label, flags=re.IGNORECASE)
-    secret = secret_hint or is_secret_field(field_)
-    step = Step("type", said=said, target=field_, text=text, enter=enter, window=window, focus_key=focus_key,
-                secret=secret, sensitive="a sign-in or password step" if secret else sensitive_reason(field_))
-    return replace(step, said=step.describe()) if secret else step
-
-
-def _parse_type(said: str, body: str) -> Step | None:
-    fill = FILL_IN.match(body)
-    if fill:
-        quoted = _quoted(fill.group("text"))
-        place = fill.group("field")
-        if not _is_field(_field_label(place)):
-            place += " box"
-        return _type_step(said, quoted[0] if quoted else fill.group("text").strip(" .!?"), place)
-    match = TYPE_START.match(body)
-    if not match:
-        return None
-    rest = match.group("rest").strip()
-    secret_hint = False
-    secret = SECRET_TEXT.match(rest) or SECRET_AS.match(rest)
-    if secret:
-        secret_hint, rest = True, (secret.group("value") + " " + (secret.groupdict().get("tail") or "")).strip()
-        if not rest:
-            raise Limit("I don't know your passwords.", "Type it yourself, or tell me the exact text to type.")
-    quoted = _quoted(rest)
-    if quoted:
-        text, remainder = quoted
-        place = re.sub(r"^(?:in|into|inside|on)\s+", "", remainder.strip(), flags=re.IGNORECASE)
-        return _type_step(said, text, place, secret_hint=secret_hint)
-    if COMPOSE.match(rest):
-        raise Limit("I type exact words, but I don't write emails or letters for you.",
-                    "Tell me the words to type, for example `type \"Hi Sam, see you at 3\"`.")
-    rest = rest if secret_hint else _no_suffix(rest)
-    split = _split_place(rest)
-    if split:
-        return _type_step(said, split[0], split[1], secret_hint=secret_hint)
-    return _type_step(said, rest.strip(), "", secret_hint=secret_hint)
+def _no_typing() -> Limit:
+    return Limit("I can't type text.", "I can click the box for you, for example `click the search box`; then type it "
+                                       "yourself. To search the web, say `search the web for …`.",
+                 after_part="Then type it yourself.")
 
 
 def _site_key(text: str) -> str | None:
@@ -418,18 +334,19 @@ def _parse_search(said: str, body: str) -> Step | None:
         site_text = ""
         for tail in reversed(list(SITE_TAIL.finditer(query))):
             place = query[tail.end():].strip()
-            if _site_key(place) or _is_field(_field_label(place)) or LOCAL_PLACE.match(place):
+            if _site_key(place) or _is_field(place) or LOCAL_PLACE.match(place):
                 site_text, query = place, query[:tail.start()].strip()
                 break
     if query.lower().startswith("for "):
         query = query[4:]
     if site_text:
-        if _is_field(_field_label(site_text)):
-            return _type_step(said, query, site_text, enter=True)
+        if _is_field(site_text):
+            raise _no_typing()
         site = _site_key(site_text)
         if site is None:
             raise Limit(f"I can search the web or sites like YouTube, but not inside {site_text}.",
-                        f"Try `open {site_text}`, then `type \"{_short(query, 30)}\" in the search box`.")
+                        f"Try `search the web for \"{_short(query, 30)}\"`, or `open {site_text}` and search there "
+                        "yourself.")
         return Step("search", said=said, target=site if site != "google" else "", text=query.strip(" .!?"), browser=browser)
     return Step("search", said=said, target="", text=query.strip(" .!?"), browser=browser)
 
@@ -519,9 +436,8 @@ def parse_step(step: str) -> Step | None:
     for pattern, keys in SHORTCUTS:
         if pattern.match(low):
             return Step("key", said=said, text=check_keys(keys))
-    typed = _parse_type(said, body)
-    if typed is not None:
-        return typed
+    if TYPE_START.match(body):
+        raise _no_typing()
     key_match = KEY_START.match(_no_suffix(body))
     if key_match:
         keys = parse_keys(key_match.group("keys"))
@@ -566,25 +482,11 @@ def parse_step(step: str) -> Step | None:
 
 
 def optimize(steps: list[Step]) -> list[Step]:
-    """Fewer, surer steps: 'click the search box, type cats' -> one typing step; 'open Chrome, go to x.com' -> one."""
+    """Fewer, surer steps: 'open Chrome, go to x.com' -> one; 'open YouTube, search for cats' -> one."""
     out: list[Step] = []
     for step in steps:
         prev = out[-1] if out else None
         if prev is not None:
-            if step.kind == "key" and step.text == "enter" and prev.kind == "type" and not prev.enter:
-                out[-1] = replace(prev, enter=True, said=prev.said if prev.secret else f"{prev.said}, then press Enter")
-                if prev.secret:
-                    out[-1] = replace(out[-1], said=out[-1].describe())
-                continue
-            if step.kind == "type" and not step.target and not step.window and not step.focus_key and prev.kind == "click":
-                label = goal_candidates_rules(prev.target)
-                if label and label[0].action == "click" and (_is_field(label[0].label) or FIELD_NAMES.match(label[0].label)):
-                    field_ = label[0].label
-                    secret = step.secret or is_secret_field(field_)
-                    merged = replace(step, target=field_, secret=secret,
-                                     sensitive=step.sensitive or prev.sensitive or ("a sign-in or password step" if secret else ""))
-                    out[-1] = replace(merged, said=merged.describe() if secret else f"{prev.said}, then {step.said}")
-                    continue
             if step.kind in ("open_url", "search") and prev.kind == "open_app" and not step.browser:
                 browser = next((n.lower() for n in prev.names if n.lower() in BROWSERS), "")
                 if browser:
@@ -604,20 +506,11 @@ def optimize(steps: list[Step]) -> list[Step]:
 
 
 def _with_request_sensitivity(goal: str, steps: list[Step]) -> list[Step]:
-    """A sensitive request ("log in to my bank") makes every click, typing and key step in it ask first, and a
-    request that mentions a password hides everything it types."""
+    """A sensitive request ("log in to my bank") makes every click and key step in it ask first."""
     reason = sensitive_reason(goal)
     if not reason:
         return steps
-    out = []
-    for step in steps:
-        if step.kind in ("click", "type", "key"):
-            step = replace(step, sensitive=step.sensitive or reason)
-        if step.kind == "type" and not step.secret and is_secret_field(goal):
-            step = replace(step, secret=True)
-            step = replace(step, said=step.describe())
-        out.append(step)
-    return out
+    return [replace(s, sensitive=s.sensitive or reason) if s.kind in ("click", "key") else s for s in steps]
 
 
 def _question(cleaned: str) -> Assessment | None:
@@ -654,7 +547,8 @@ def assess_steps(goal: str, parts: list[str], from_model: bool = False) -> Asses
         except Limit as limit:
             suggestion = limit.suggestion
             if done:
-                suggestion = "I can do this part: " + ", then ".join(f"`{s.said}`" for s in done) + ". " + suggestion
+                suggestion = ("I can do this part: " + ", then ".join(f"`{s.said}`" for s in done) + ". "
+                              + (limit.after_part or suggestion))
             return Assessment(False, message=limit.message, suggestion=suggestion)
         if step is None:
             if from_model:

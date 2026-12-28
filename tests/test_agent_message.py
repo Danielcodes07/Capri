@@ -53,16 +53,14 @@ def test_finished_steps_say_what_they_did():
     assert outcome_message({"status": "done", "label": "Downloads", "action": "click"}) == "**Clicked “Downloads”.**"
     assert outcome_message({"status": "done", "say": "Opened youtube.com."}) == "**Opened youtube.com.**"
     assert outcome_message({"status": "done", "step_index": 2, "step_total": 2,
-                            "says": ["Opened Notepad.", "Typed it into “Untitled - Notepad”."]}) == \
-        "**Done.** Opened Notepad. Typed it into “Untitled - Notepad”."
+                            "says": ["Opened File Explorer.", "Clicked “Downloads”."]}) == \
+        "**Done.** Opened File Explorer. Clicked “Downloads”."
 
 
 def test_cancelled_and_window_problems_are_plain():
     assert outcome_message({"status": "stop", "declined": True}) == "**Cancelled.** Nothing was done."
     message = outcome_message({"status": "stop", "say": "I couldn't find an open window called “Paint”. Open now: “A”."})
     assert message == "**I couldn't find an open window called “Paint”.** Open now: “A”."
-    assert "couldn't see the text" in outcome_message(
-        {"status": "stop", "typed": True, "steps": 2, "vision": {"decision": "after_action", "effect_confirmed": False}})
     assert outcome_message({"status": "unsupported", "text": "**I couldn't work out steps for that.**"}) == \
         "**I couldn't work out steps for that.**"
 
@@ -71,20 +69,19 @@ class FakeSignal:
     def __init__(self):
         self.sent = []
 
-    def emit(self, value):
-        self.sent.append(value)
+    def emit(self, *values):
+        self.sent.append(values[-1])  # the first value is the sending AgentThread
 
 
 class FakeLive:
     def __init__(self):
-        self.stop_flag = threading.Event()
         self.bridge = type("Bridge", (), {"finished": FakeSignal(), "progress": FakeSignal()})()
         ready = threading.Event()
         ready.set()
         self.assistant = type("Assistant", (), {"starter": type("S", (), {"is_ready": ready})(), "models": None,
                                                 "settings": {"agent_save_screenshots": False}})()
         self.capture_without_ui = self.approve = self.launcher = self.windows = None
-        self.work_window = self.focus_check = lambda: None
+        self.work_window = lambda: None
 
     def record_window(self):
         pass
@@ -134,3 +131,49 @@ def test_an_app_that_is_not_installed_is_looked_for_on_screen(monkeypatch, tmp_p
     AgentThread(live, assess("open Fooapp").steps).run()
     assert calls == ["open Fooapp"]
     assert live.bridge.finished.sent[-1]["status"] == "done"
+
+
+def test_a_stopped_run_reports_interrupted_and_skips_the_rest(monkeypatch, tmp_path):
+    goals = []
+    holder = {}
+
+    def fake_run(target):
+        goals.append(target)
+        holder["thread"].stop()          # the user presses Stop during the first step
+        return {"status": "done", "steps": 1}
+
+    monkeypatch.setattr(live_agent, "run_goal", lambda goal, folder, *a, **k: fake_run(goal))
+    monkeypatch.setattr(live_agent, "run_direct", lambda step, desk, logger: fake_run(step.describe()))
+    monkeypatch.setattr(live_agent, "RealExecutor", lambda: object())
+    monkeypatch.setattr(live_agent, "STEP_PAUSE_S", 0)
+    monkeypatch.setattr(live_agent.config, "RUNS_DIR", tmp_path)
+    live = FakeLive()
+    holder["thread"] = thread = AgentThread(live, assess("click Word, then click File").steps)
+    thread.run()
+    assert goals == ["click Word"]
+    assert live.bridge.finished.sent[-1]["status"] == "interrupted"
+
+
+class FakePopup:
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: self.calls.append(name)
+
+    def isVisible(self):
+        return True
+
+
+def test_a_stopped_run_can_no_longer_change_the_pop_up():
+    agent = live_agent.LiveAgent.__new__(live_agent.LiveAgent)
+    agent.popup = FakePopup()
+    old = AgentThread(FakeLive(), [])
+    new = AgentThread(FakeLive(), [])
+    old.stop()
+    agent.thread = new
+    agent._progress(old, "step 2 of 2")
+    agent._finished(old, {"status": "done"})
+    assert agent.popup.calls == []
+    agent._progress(new, "step 2 of 2")
+    assert "show_message" in agent.popup.calls

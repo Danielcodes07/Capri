@@ -22,21 +22,13 @@ SENSITIVE: tuple[tuple[str, re.Pattern], ...] = (
         r"reset|factory|permanently|discard)\b", re.IGNORECASE)),
 )
 
-SECRET_FIELD = re.compile(
-    r"\b(?:password|passcode|passphrase|pin|otp|one[\s-]time code|verification code|security code|"
-    r"cvv|cvc|card number|2fa)\b", re.IGNORECASE)
-
 
 def sensitive_reason(*texts: str) -> str:
-    """Why these words make an action sensitive ("" if they don't). Checked on the request, the on-screen label,
-    the field being typed into and the window title."""
+    """Why these words make an action sensitive ("" if they don't). Checked on the request, the on-screen label
+    and the window title."""
     joined = " ".join(t for t in texts if t)
     for reason, pattern in SENSITIVE:
         if pattern.search(joined):
             return reason
     return ""
 
-
-def is_secret_field(field: str) -> bool:
-    """Text typed here is never shown in the pop-up or written to the logs."""
-    return bool(SECRET_FIELD.search(field or ""))

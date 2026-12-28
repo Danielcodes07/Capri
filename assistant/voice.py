@@ -20,6 +20,11 @@ NOISE_PERCENTILE = 10
 SILENCE_TO_STOP_S = 1.2
 NO_SPEECH_TIMEOUT_S = 6.0
 MAX_RECORDING_S = 20.0
+TARGET_PEAK = 0.9
+BEAM_SIZE = 5
+# Tells Whisper what kind of speech to expect, so short commands come out as words a user would say to Capri.
+CONTEXT_PROMPT = ("Questions and commands for a computer assistant, such as: What is the main heading on this screen? "
+                  "Open Word. Click Downloads. Close Notepad. Search YouTube for music.")
 
 
 class SpeechGate:
@@ -54,12 +59,32 @@ def whisper_model():
         return _model
 
 
+def transcribe(audio: np.ndarray, language: str = "en") -> str:
+    """Speech to text. A fixed language avoids short clips being heard as another language; a beam search and a
+    short context prompt make commands come out right more often."""
+    audio = np.asarray(audio, dtype=np.float32)
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    if 0.0 < peak < TARGET_PEAK:
+        audio = audio * (TARGET_PEAK / peak)  # a quiet mic otherwise loses words to the speech detector
+    segments, _info = whisper_model().transcribe(
+        audio,
+        language=None if language in ("", "auto") else language,
+        beam_size=BEAM_SIZE,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 300},
+        condition_on_previous_text=False,
+        initial_prompt=CONTEXT_PROMPT,
+    )
+    return " ".join(s.text.strip() for s in segments).strip()
+
+
 class Recorder(QThread):
     transcript = Signal(str)
     failed = Signal(str)
 
-    def __init__(self):
+    def __init__(self, language: str = "en"):
         super().__init__()
+        self.language = language
         self._stop = threading.Event()
 
     def stop(self) -> None:
@@ -97,8 +122,7 @@ class Recorder(QThread):
                              "allowed in your privacy settings. Typing still works.")
             return
         try:
-            segments, _info = whisper_model().transcribe(audio, language=None, vad_filter=True, beam_size=1)
-            text = " ".join(s.text.strip() for s in segments).strip()
+            text = transcribe(audio, self.language)
         except Exception as error:
             log.exception("transcription failed")
             self.failed.emit(f"Speech-to-text failed ({error}).")
@@ -107,15 +131,16 @@ class Recorder(QThread):
 
 
 class VoiceController:
-    def __init__(self, popup):
+    def __init__(self, popup, language: str = "en"):
         self.popup = popup
+        self.language = language
         self.recorder: Recorder | None = None
 
     def toggle(self) -> None:
         if self.recorder is not None and self.recorder.isRunning():
             self.recorder.stop()
             return
-        self.recorder = Recorder()
+        self.recorder = Recorder(self.language)
         self.recorder.transcript.connect(self._on_text)
         self.recorder.failed.connect(self._on_fail)
         self.recorder.finished.connect(lambda: self.popup.mic_btn.set_active(False))

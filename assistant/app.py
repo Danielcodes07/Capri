@@ -95,8 +95,9 @@ class Assistant(QObject):
         self.context: AskContext | None = None
         self.full_screen: Image.Image | None = None
         self.worker: AnswerWorker | None = None
+        self._retired: list[AnswerWorker] = []  # stopped answers still winding down; kept so Qt doesn't delete them
         self.agent = None
-        self.front_window = None  # the window in front when Capri opened: where agent typing and keys go
+        self.front_window = None  # the window in front when Capri opened: where agent keys and scrolling go
         self._wire_popup()
         self.bridge = HotkeyBridge()
         self.bridge.toggle.connect(self.toggle)
@@ -121,7 +122,7 @@ class Assistant(QObject):
         p.upload_requested.connect(self.pick_files)
         p.files_dropped.connect(self.load_files)
         p.image_pasted.connect(lambda img: self.use_images([qimage_to_pil(img)], "Using: pasted image"))
-        p.stop_requested.connect(self.emergency_stop)
+        p.stop_requested.connect(self.stop_current)
         p.approve_requested.connect(lambda: self.agent is not None and self.agent.approve_current())
         p.agent_toggled.connect(self._agent_mode_changed)
         p.full_control_toggled.connect(self.set_full_control)
@@ -231,21 +232,44 @@ class Assistant(QObject):
             self.pulse.play()
 
     def close_popup(self) -> None:
-        if self.worker is not None:
-            self.worker.cancel()
+        self._stop_answer()
         self.pulse.stop()
         self.popup.dismiss()
 
     def on_escape(self) -> None:
         if self.agent is not None and self.agent.is_running():
             self.agent.handle_escape()
+        elif self.popup.answering:
+            self.stop_current()
         else:
             self.close_popup()
 
     def emergency_stop(self) -> None:
+        self.stop_current()
+
+    def stop_current(self) -> None:
+        """Stop the agent or the answer; the text box is ready for the next request at once."""
         if self.agent is not None and self.agent.is_running():
             self.agent.stop()
-            self.popup.set_status("Agent stopped", error=True)
+        elif self._stop_answer():
+            if not self.popup.has_answer_text():
+                self.popup.show_message("Stopped.")
+            self.popup.set_status("Stopped")
+            if self.popup.isVisible():
+                self.popup._take_focus()
+
+    def _stop_answer(self) -> bool:
+        """Drop the answer being written, if any. True if there was one."""
+        worker, self.worker = self.worker, None
+        self.popup.set_answering(False)
+        self.popup.set_thinking(False)
+        if worker is None or not worker.isRunning():
+            return False
+        if worker.cancel():
+            self.models.restart_vision()  # it was still reading the screenshot: restarting is quicker than waiting
+        self._retired.append(worker)
+        worker.finished.connect(lambda w=worker: self._retired.remove(w) if w in self._retired else None)
+        return True
 
     def use_full_screen(self, refresh_view: bool = True, preread: bool = True) -> None:
         if self.full_screen is None:
@@ -304,24 +328,31 @@ class Assistant(QObject):
         if self.context is None:
             self.popup.show_message("There is no screenshot to look at. Press refresh to try again.")
             return
-        if self.worker is not None:
-            self.worker.cancel()
+        self._stop_answer()
         self.popup.clear_input()
+        self.popup.set_status("")
         self.popup.start_answer()
         self.popup.set_thinking(True)
+        self.popup.set_answering(True)
         if not self.starter.is_ready.is_set():
             self.popup.set_status("Loading model… your question is queued")
-        self.worker = AnswerWorker(self.starter, self.context, question)
-        self.worker.chunk.connect(self.popup.append_answer)
-        self.worker.done.connect(self._answer_done)
-        self.worker.failed.connect(self._answer_failed)
-        self.worker.start()
+        worker = AnswerWorker(self.starter, self.context, question)
+        # a stopped answer's last pieces may still be queued: only the current worker reaches the pop-up
+        worker.chunk.connect(lambda piece: self.worker is worker and self.popup.append_answer(piece))
+        worker.done.connect(lambda: self.worker is worker and self._answer_done())
+        worker.failed.connect(lambda message: self.worker is worker and self._answer_failed(message))
+        self.worker = worker
+        worker.start()
 
     def _answer_done(self) -> None:
+        self.worker = None
+        self.popup.set_answering(False)
         self.popup.set_thinking(False)
         self.popup.set_status("")
 
     def _answer_failed(self, message: str) -> None:
+        self.worker = None
+        self.popup.set_answering(False)
         self.popup.set_thinking(False)
         self.popup.set_status("Could not answer", error=True)
         self.popup.show_message(message)
@@ -354,7 +385,7 @@ class Assistant(QObject):
         from assistant.voice import VoiceController
 
         if getattr(self, "voice", None) is None:
-            self.voice = VoiceController(self.popup)
+            self.voice = VoiceController(self.popup, str(self.settings.get("voice_language") or "en"))
         self.voice.toggle()
 
     def pick_files(self) -> None:
@@ -391,7 +422,9 @@ class Assistant(QObject):
 
         if self.agent is None:
             self.agent = LiveAgent(self)
-        self.prereader.cancel()
+        self._stop_answer()
+        if self.prereader.cancel():
+            self.models.restart_vision()  # don't make the agent's first look wait for a screenshot read it won't use
         self.agent.start(goal)
 
     def quit(self) -> None:
@@ -401,11 +434,35 @@ class Assistant(QObject):
             self.hotkeys.stop()
         if self.worker is not None:
             self.worker.cancel()
+        self.prereader.cancel()
         self.models.stop()
         self.app.quit()
 
 
+def _no_console_streams() -> None:
+    """Under pythonw there is no console: give libraries that write to stdout/stderr somewhere harmless to write."""
+    import os
+
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+
+
+def _show_fatal(message: str) -> None:
+    """Without a console, a start-up error would vanish: show it in a dialog."""
+    log.error(message)
+    try:
+        from PySide6.QtWidgets import QMessageBox
+
+        if QApplication.instance() is None:
+            QApplication(sys.argv)
+        QMessageBox.critical(None, "Capri", message)
+    except Exception:  # noqa: BLE001 (last resort: the log already has it)
+        pass
+
+
 def main() -> int:
+    _no_console_streams()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
@@ -424,7 +481,13 @@ def main() -> int:
     QLocalServer.removeServer(INSTANCE_KEY)
     server = QLocalServer()
     server.listen(INSTANCE_KEY)
-    assistant = Assistant(app, show_now=args.show)
+    try:
+        assistant = Assistant(app, show_now=args.show)
+    except Exception as error:  # noqa: BLE001
+        log.exception("Capri could not start")
+        _show_fatal(f"Capri could not start: {error}\n\nSee logs\\app.log, or run: .venv\\Scripts\\python.exe "
+                    "scripts\\doctor.py")
+        return 1
 
     def on_connection() -> None:
         client = server.nextPendingConnection()

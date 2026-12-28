@@ -271,8 +271,11 @@ def create_shortcut() -> Path:
         def ps(path: Path) -> str:  # PowerShell single-quoted literal
             return "'" + str(path).replace("'", "''") + "'"
 
+        # straight to pythonw: no console window, and the pop-up opens as soon as Capri starts
         script = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({ps(link)});"
-                  f"$s.TargetPath={ps(ROOT / 'start.bat')};$s.WorkingDirectory={ps(ROOT)};"
+                  f"$s.TargetPath={ps(ROOT / '.venv' / 'Scripts' / 'pythonw.exe')};"
+                  "$s.Arguments='-m assistant.app --show';"
+                  f"$s.WorkingDirectory={ps(ROOT)};$s.IconLocation={ps(ROOT / 'assistant' / 'capri.ico')};"
                   "$s.Description='Capri screen assistant';$s.Save()")
         subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True, capture_output=True)
         return link

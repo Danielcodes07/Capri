@@ -365,8 +365,8 @@ class LlmPlanner:
 PLAN_SYSTEM = "You plan the steps a desktop agent takes for a request. You never see the screen. Answer as JSON."
 PLAN_MAX_TOKENS = 400
 MAX_PLAN_ITEMS = 6
-PLAN_KINDS = ["open_app", "open_website", "web_search", "click", "double_click", "right_click", "type", "press_key",
-              "scroll", "window"]
+PLAN_KINDS = ["open_app", "open_website", "web_search", "click", "double_click", "right_click", "press_key", "scroll",
+              "window"]
 PLAN_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -381,12 +381,11 @@ PLAN_PROMPT = (
     "open_app (what = app or folder name); open_website (what = web address); "
     "web_search (what = site such as youtube, amazon or wikipedia, or empty for Google; text = what to search for); "
     "click / double_click / right_click (what = the exact text written on the button, link or icon); "
-    "type (what = the box to type in, or empty for where the cursor is; text = the exact words to type); "
     "press_key (what = enter, tab or a shortcut like ctrl+s); scroll (what = up or down); "
     "window (what = window name; text = close, minimize, maximize or switch to). "
     "Use as few steps as possible, at most 6, and prefer open_app, open_website and web_search over clicking. "
-    "Never invent passwords, codes, card numbers or personal details. If the request needs something the user "
-    "did not give, or can't be done with these steps, return no steps.\n"
+    "The agent can't type text. If the request needs typing, or can't be done with these steps, return no "
+    "steps.\n"
     "Examples: 'find a cat video' -> web_search youtube 'cat video'. 'check my email' -> open_app 'Outlook'. "
     "'log in to gmail' -> open_website 'mail.google.com'. 'make a new document in Word' -> open_app 'Word', "
     "click 'Blank document'.\nRequest: {request!r}"
@@ -410,11 +409,6 @@ def command_from_plan(item: dict) -> str:
     if kind in ("click", "double_click", "right_click") and what:
         verb = {"click": "click", "double_click": "double-click", "right_click": "right-click"}[kind]
         return f"{verb} {_quote(what)}"
-    if kind == "type" and text:
-        if not what:
-            return f"type {_quote(text)}"
-        box = what if re.search(r"\b(?:box|field|bar|input|area)$", what, re.IGNORECASE) else f"{what} box"
-        return f"type {_quote(text)} in the {box}"
     if kind == "press_key" and what:
         return f"press {what}"
     if kind == "scroll":

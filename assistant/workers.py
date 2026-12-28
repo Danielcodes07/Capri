@@ -9,8 +9,8 @@ from PIL import Image
 from PySide6.QtCore import QThread, Signal
 
 from agent.runner import Models
-from core.errors import CapriError
-from core.vision_client import VisionClient
+from core.errors import CapriError, Code
+from core.vision_client import Cancel, VisionClient
 
 log = logging.getLogger("capri.assistant")
 
@@ -52,24 +52,25 @@ class Prereader:
 
     def __init__(self, starter: "ModelStarter"):
         self.starter = starter
-        self._latest = 0
+        self._token = Cancel()
         self._lock = threading.Lock()
 
     def start(self, context: AskContext) -> None:
         with self._lock:
-            self._latest += 1
-            ticket = self._latest
-        threading.Thread(target=self._run, args=(ticket, context), daemon=True).start()
+            self._token.cancel()
+            self._token = token = Cancel()
+        threading.Thread(target=self._run, args=(token, context), daemon=True).start()
 
-    def cancel(self) -> None:
+    def cancel(self) -> bool:
+        """Drop the pre-read. True if the server was still reading the screenshot."""
         with self._lock:
-            self._latest += 1
+            return self._token.cancel()
 
-    def _run(self, ticket: int, context: AskContext) -> None:
-        if not self.starter.is_ready.wait(PREREAD_WAIT_S) or ticket != self._latest:
+    def _run(self, token: Cancel, context: AskContext) -> None:
+        if not self.starter.is_ready.wait(PREREAD_WAIT_S) or token.is_set():
             return
         try:
-            seconds = VisionClient().prepare(context.images, context_prompt(context))
+            seconds = VisionClient(cancel=token).prepare(context.images, context_prompt(context))
             log.info("pre-read %s in %.1fs", context.kind, seconds)
         except CapriError as error:
             log.info("pre-read skipped: %s", error)
@@ -107,24 +108,30 @@ class AnswerWorker(QThread):
         self.context = context
         self.question = question
         self.max_wait_s = max_wait_s
-        self._cancel = threading.Event()
+        self._token = Cancel()
 
-    def cancel(self) -> None:
-        self._cancel.set()
+    def cancel(self) -> bool:
+        """Stop answering at once; no signal follows. True if the server was still reading the screenshot."""
+        return self._token.cancel()
 
     def run(self) -> None:
         if not self.starter.is_ready.wait(self.max_wait_s):
-            self.failed.emit("The model is still loading. Try again in a moment.")
+            if not self._token.is_set():
+                self.failed.emit("The model is still loading. Try again in a moment.")
             return
         try:
-            for piece in VisionClient().stream(self.context.images, context_prompt(self.context),
-                                               follow_up=f"Question: {self.question}"):
-                if self._cancel.is_set():
+            for piece in VisionClient(cancel=self._token).stream(self.context.images, context_prompt(self.context),
+                                                                 follow_up=f"Question: {self.question}"):
+                if self._token.is_set():
                     return
                 self.chunk.emit(piece)
-            self.done.emit()
+            if not self._token.is_set():
+                self.done.emit()
         except CapriError as error:
-            self.failed.emit(error.user_message)
+            if error.code != Code.INTERRUPTED and not self._token.is_set():
+                self.failed.emit(error.user_message)
         except Exception as error:
+            if self._token.is_set():
+                return
             log.exception("answer failed")
             self.failed.emit(f"Something went wrong while answering ({error}). Nothing was changed.")

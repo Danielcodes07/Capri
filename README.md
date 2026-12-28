@@ -40,20 +40,22 @@ Double-click the launcher for your OS, or run the command from the project folde
 
 | OS | Launcher | Command |
 |---|---|---|
-| Windows | `start.bat` | `.venv\Scripts\python -m assistant.app` |
+| Windows | `start.bat` or the **Capri** desktop shortcut | `.venv\Scripts\pythonw -m assistant.app --show` |
 | macOS | `start.command` | `.venv/bin/python -m assistant.app` |
 | Linux | `start.sh` | `.venv/bin/python -m assistant.app` |
+
+On Windows, Capri starts without a terminal window and opens its pop-up straight away; after that it waits in the tray. To make the shortcut later, run `py scripts\setup.py --create-shortcut`.
 
 
 On macOS or Linux, if double-clicking does nothing, run `chmod +x start.command start.sh` once.
 
 ## Using the assistant
 
-**Ask about your screen.** Press **Ctrl+Shift+Space**. Type your question and press **Enter**. Capri starts reading the screen as soon as the pop-up opens, so the answer usually starts right away. Press **Esc**, the **✕**, or the hotkey again to close it.
+**Ask about your screen.** Press **Ctrl+Shift+Space**. Type your question and press **Enter**. Capri starts reading the screen as soon as the pop-up opens, so the answer usually starts right away. The text box grows as you type. While an answer is coming in, press **Esc** or the stop button to stop it, then ask something else straight away. Press **Esc**, the **✕**, or the hotkey again to close the pop-up.
 
 **Circle to search.** Click the circle button and draw around part of the screen to ask about just that area. Click the ✕ on the "Using:" label to go back to the full screen.
 
-**Voice.** Click the mic and speak. Recording stops when you pause, and your words appear in the input box.
+**Voice.** Click the mic and speak. Recording stops when you pause, and your words appear in the input box. Capri expects English; for another language, set `voice_language` (see Settings).
 
 **Images and PDFs.** Click **+**, drag a file onto the pop-up, or paste an image with Ctrl+V. For a PDF with selectable text, Capri reads the text of its first pages (up to about 12,000 characters); for a scanned PDF it reads the first 3 pages as images. The label shows which pages are included.
 
@@ -65,19 +67,17 @@ On macOS or Linux, if double-clicking does nothing, run `chmod +x start.command 
 | `go to youtube.com`, `open github.com in Chrome` | Opens the address in your browser (http and https only) |
 | `search YouTube for lo-fi music`, `google best laptops 2026`, `play bohemian rhapsody` | Opens the search results directly |
 | `click Submit`, `Approve invoice INV-1042 for Northwind Traders` | Finds it on screen and clicks it |
-| `type "hello" in the search box`, `type hello in Notepad` | Finds the box (or brings the window forward), types, and checks the text is there |
 | `press enter`, `save`, `undo`, `open a new tab`, `go back`, `refresh the page` | Presses Enter, Tab, arrow keys or an everyday shortcut |
 | `scroll down`, `scroll to the bottom` | Scrolls the window you're working in |
 | `close Notepad`, `minimise Chrome`, `switch to Excel`, `show the desktop` | Acts on that window |
 
-- Steps can be chained, up to 6: `open Notepad, type "hello" and press enter`. Capri merges steps where it can, for example a click on a box followed by typing.
+- Steps can be chained, up to 6: `open File Explorer, then click Downloads`. Capri merges steps where it can, for example opening a site and searching it.
 - Requests the rules can't read ("check my email") are split into steps by the planner model, then checked by the same rules.
-- It doesn't drag, shut down the computer, write emails for you, or press keys that close, lock or delete things (Alt+F4, Delete, Esc). If you ask, it says so and suggests something it can do.
+- It doesn't type text, drag, shut down the computer, or press keys that close, lock or delete things (Alt+F4, Delete, Esc). If you ask, it says so and suggests something it can do, such as clicking the box so you can type in it.
 - **Ask every step** (default): Capri describes each action, outlines the element when it has one, and waits: **Enter** approves, **Esc** cancels. No answer within 30 seconds cancels it.
-- **Full control:** click the lightning button next to the agent button (or use the tray menu). Capri then acts without asking, **except** for sign-ins, passwords, payments, sending or posting, and deleting or installing, which always ask.
-- Typing only happens while the intended app is in front, never into Capri. Passwords are shown as their length and never written to the logs.
+- **Full control:** turn on the **Full control** switch next to the agent button (or use the tray menu). Capri then acts without asking, **except** for sign-ins, passwords, payments, sending or posting, and deleting or installing, which always ask.
 - It stops instead of guessing when the target is missing, appears more than once, or an action can't be confirmed.
-- **Emergency stop:** Esc, the stop button, **Ctrl+Alt+Esc**, or move the mouse into a screen corner. Typing stops partway too.
+- **Emergency stop:** Esc, the stop button, **Ctrl+Alt+Esc**, or move the mouse into a screen corner. The text box is ready for a new request at once.
 
 Agent-mode screenshots stay on your computer in `runs/live/`. Delete them with `python scripts/clear_live.py`.
 
@@ -91,6 +91,7 @@ Settings live in `config/settings.json`. Some can also be changed from the tray 
 | `stop_hotkey` | `<ctrl>+<alt>+<esc>` | Emergency stop for agent mode |
 | `edge_pulse` | `true` | Glow around the screen edges when the pop-up opens |
 | `liquid_glass` | `true` | Pop-up background bends the screen behind it like water; `false` uses a plain dark panel |
+| `voice_language` | `en` | The language you speak to the mic in, as a two-letter code (`fr`, `es`, …), or `auto` to detect it each time |
 | `agent_confirm` | `every_step` | `every_step`, or `full_control` (sign-ins, passwords, payments, sending and deleting always ask) |
 | `agent_save_screenshots` | `true` | Keep agent-mode screenshots in `runs/live/` |
 | `send_full_screen_with_selection` | `true` | Send the full screen along with a circled area |

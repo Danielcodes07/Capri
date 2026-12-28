@@ -24,7 +24,7 @@ from core.errors import CapriError, Code
 
 log = logging.getLogger("capri.model_server")
 
-POLL_INTERVAL_S = 0.5
+POLL_INTERVAL_S = 0.1
 STOP_GRACE_S = 5.0
 WATCHDOG_CODE = (
     "import os, signal, sys\n"
@@ -170,7 +170,8 @@ class ManagedServer:
         config.ensure_dir(config.LOGS_DIR)
         self.log_path = config.LOGS_DIR / f"server_{self.spec.name}.log"
         log_handle = self.log_path.open("w", encoding="utf-8", errors="replace")
-        creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+        # no console window: Capri itself may run without one (pythonw)
+        creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         log.info("starting %s server: %s", self.spec.name, " ".join(command))
         self.process = subprocess.Popen(
             command,

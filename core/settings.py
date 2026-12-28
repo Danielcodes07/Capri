@@ -12,6 +12,7 @@ DEFAULTS: dict[str, Any] = {
     "stop_hotkey": "<ctrl>+<alt>+<esc>",
     "edge_pulse": True,
     "liquid_glass": True,
+    "voice_language": "en",  # the language you speak to the mic in (e.g. "fr"), or "auto" to detect it each time
     "popup_position": None,
     "agent_confirm": "every_step",
     "agent_save_screenshots": True,

@@ -1,4 +1,4 @@
-"""The new agent actions: opening addresses, apps and windows, typing safely, and asking only when it should."""
+"""The agent actions: opening addresses, apps and windows, keys, stopping, and asking only when it should."""
 import json
 import os
 import threading
@@ -11,18 +11,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from agent import direct as direct_mod  # noqa: E402
 from agent import loop as loop_mod  # noqa: E402
 from agent.direct import Desk, existing_window, run_direct  # noqa: E402
-from agent.loop import AgentConfig, AgentRun, Approval, Typing  # noqa: E402
+from agent.loop import Approval  # noqa: E402
 from assistant.live_agent import LiveAgent  # noqa: E402
 from core import settings as settings_mod  # noqa: E402
-from core.actions import DryRunExecutor, type_text  # noqa: E402
-from core.errors import CapriError  # noqa: E402
+from core.actions import DryRunExecutor  # noqa: E402
 from core.intent import assess  # noqa: E402
 from core.launcher import LaunchError, Resolved, match_app, normalize_url, search_site_of, search_url  # noqa: E402
 from core.logging_utils import RunLogger  # noqa: E402
-from core.marks import Box  # noqa: E402
-from core.perception import Decision  # noqa: E402
-from core.planner import RuleBasedPlanner  # noqa: E402
-from core.safety import is_secret_field, sensitive_reason  # noqa: E402
+from core.safety import sensitive_reason  # noqa: E402
 from core.screen import Capture, Monitor  # noqa: E402
 from core.windows import WindowError, WindowInfo, find_window  # noqa: E402
 
@@ -130,7 +126,6 @@ class FakeWindows:
         self.windows = list(windows)
         self.front = active
         self.actions = []
-        self.steal_focus_after = None   # a window that jumps to the front once typing starts
 
     def list(self):
         return list(self.windows)
@@ -211,100 +206,11 @@ def test_closing_a_window_is_confirmed_by_the_window_list(tmp_path):
     assert outcome["say"] == "Closed “Untitled - Notepad”."
 
 
-def test_typing_brings_the_window_forward_and_never_logs_the_text(tmp_path):
-    windows = FakeWindows(OPEN, active=None)
-    d, logger = desk(tmp_path, windows=windows, work=NOTEPAD)
-    outcome = run_direct(assess("type my password hunter2 and press enter").steps[0], d, logger)
-    assert outcome["status"] == "done" and windows.front == NOTEPAD
-    typed = "".join(p["text"] for p in d.executor.performed if p["kind"] == "type")
-    assert typed == "hunter2"
-    assert [p["text"] for p in d.executor.performed if p["kind"] == "key"] == ["enter"]
-    assert "hunter2" not in (tmp_path / "steps.jsonl").read_text(encoding="utf-8")
-    assert "hunter2" not in outcome["say"]
-
-
-def test_typing_stops_when_another_window_jumps_in_front(tmp_path):
-    class Thief(FakeWindows):
-        def activate(self, handle):
-            super().activate(handle)
-            self.front = CHROME_A        # something else grabbed the focus
-            return True
-
-    d, logger = desk(tmp_path, windows=Thief(OPEN), work=NOTEPAD)
-    outcome = run_direct(assess("type hello").steps[0], d, logger)
-    assert outcome["status"] == "stop" and "didn't type anything" in outcome["say"]
-    assert not [p for p in d.executor.performed if p["kind"] == "type"]
-
-
-def test_typing_without_a_window_to_type_into_is_refused(tmp_path):
-    d, logger = desk(tmp_path, work=None)
-    outcome = run_direct(assess("type hello").steps[0], d, logger)
-    assert outcome["status"] == "stop" and "which window" in outcome["say"]
-
-
 def test_a_declined_step_does_nothing(tmp_path):
     launcher = FakeLauncher()
     d, logger = desk(tmp_path, launcher=launcher, approve=lambda request: False)
     outcome = run_direct(assess("go to youtube.com").steps[0], d, logger)
     assert outcome["declined"] and launcher.opened == []
-
-
-def test_stop_ends_typing_partway():
-    executor = DryRunExecutor()
-    calls = iter([False, True])
-    with pytest.raises(CapriError):
-        type_text(executor, "x" * 40, lambda: next(calls, True))
-    assert len(executor.performed) == 1
-
-
-# --- typing into a box the loop finds -------------------------------------------------------------------------------
-
-class FieldPerceiver:
-    def __init__(self, typed_ok=True):
-        self.typed_ok = typed_ok
-
-    def locate(self, image, target, step, alternatives=()):
-        return Decision("found", chosen_mark=1, box=Box(800, 400, 300, 40), verified=True, label_matches=[1],
-                        full_count=1, target=target)
-
-    def typed_confirmed(self, image, box, text, step):
-        return self.typed_ok
-
-
-def run_typing(tmp_path, typing, focus_problem=None, typed_ok=True, approvals=None):
-    executor = DryRunExecutor()
-    screens = Screens([BLANK, BLANK, CHANGED, CHANGED])
-    run = AgentRun(goal="click Search", perceiver=FieldPerceiver(typed_ok), planner=RuleBasedPlanner(),
-                   executor=executor, logger=RunLogger(tmp_path, save_images=False), capture_screen=screens,
-                   settings=AgentConfig(), typing=typing, focus_check=lambda: focus_problem,
-                   approve=(lambda request: approvals.append(request) or True) if approvals is not None else None)
-    return run.run(), executor
-
-
-def test_the_box_is_clicked_then_typed_into_and_checked(tmp_path):
-    approvals = []
-    outcome, executor = run_typing(tmp_path, Typing("cats"), approvals=approvals)
-    assert outcome["status"] == "done" and outcome["typed"]
-    assert [p["kind"] for p in executor.performed] == ["click", "type"]
-    assert approvals[0].action == "type" and "type “cats”" in approvals[0].summary
-
-
-def test_nothing_is_typed_if_capri_has_the_focus(tmp_path):
-    outcome, executor = run_typing(tmp_path, Typing("cats"), focus_problem="Capri's window had the focus")
-    assert outcome["status"] == "stop" and [p["kind"] for p in executor.performed] == ["click"]
-
-
-def test_text_that_never_shows_up_is_reported(tmp_path):
-    outcome, _ = run_typing(tmp_path, Typing("cats"), typed_ok=False)
-    assert outcome["status"] == "stop" and outcome["typed"]
-
-
-def test_a_password_box_always_asks_and_is_masked(tmp_path):
-    approvals = []
-    outcome, _ = run_typing(tmp_path, Typing("hunter2", secret=True), approvals=approvals)
-    assert outcome["status"] == "done"
-    assert approvals[0].sensitive and "hunter2" not in approvals[0].summary
-    assert "hunter2" not in (tmp_path / "steps.jsonl").read_text(encoding="utf-8")
 
 
 # --- who asks -------------------------------------------------------------------------------------------------------
@@ -318,38 +224,39 @@ def test_sensitive_words_are_spotted(words, sensitive):
     assert bool(sensitive_reason(words)) is sensitive
 
 
-def test_secret_fields_are_spotted():
-    assert is_secret_field("Password") and is_secret_field("PIN") and is_secret_field("card number")
-    assert not is_secret_field("Search")
-
-
 class ApprovalHost:
     """Just what LiveAgent.approve needs."""
 
     def __init__(self, mode):
         self.assistant = type("A", (), {"settings": {"agent_confirm": mode, "agent_approval_timeout_s": 0.01}})()
-        self.stop_flag = threading.Event()
+        self.thread = type("T", (), {"stop_flag": threading.Event()})()
         self._decision = threading.Event()
         self._approved = False
         self.awaiting = False
         self.asked = []
-        self.bridge = type("B", (), {"ask_approval": type("S", (), {"emit": lambda _s, r: self.asked.append(r)})()})()
-        self.highlight = type("H", (), {"hide": lambda _s: None})()
+        self.bridge = type("B", (), {"ask_approval": type("S", (), {"emit": lambda _s, t, r: self.asked.append(r)})()})()
+        self.highlight = None
 
     def full_control(self):
         return LiveAgent.full_control(self)
 
+    def _current(self, thread):
+        return False  # skip the Qt call that hides the highlight
+
+    def approve(self, request):
+        return LiveAgent.approve(self, request, self.thread)
+
 
 def test_full_control_acts_alone_but_still_asks_for_sensitive_steps():
     host = ApprovalHost("full_control")
-    assert LiveAgent.approve(host, Approval("click", "Click “Downloads”")) is True and host.asked == []
-    assert LiveAgent.approve(host, Approval("click", "Click “Pay”", sensitive="a payment step")) is False
+    assert host.approve(Approval("click", "Click “Downloads”")) is True and host.asked == []
+    assert host.approve(Approval("click", "Click “Pay”", sensitive="a payment step")) is False
     assert len(host.asked) == 1                       # it asked, nobody answered: cancelled
 
 
 def test_ask_every_step_asks_for_everything():
     host = ApprovalHost("every_step")
-    assert LiveAgent.approve(host, Approval("open_url", "Open youtube.com")) is False
+    assert host.approve(Approval("open_url", "Open youtube.com")) is False
     assert len(host.asked) == 1
 
 
@@ -358,3 +265,48 @@ def test_old_risky_only_setting_becomes_full_control(tmp_path, monkeypatch):
     path.write_text(json.dumps({"agent_confirm": "risky_only"}), encoding="utf-8")
     monkeypatch.setattr(settings_mod, "SETTINGS_PATH", path)
     assert settings_mod.load()["agent_confirm"] == "full_control"
+
+
+# --- stopping -------------------------------------------------------------------------------------------------------
+
+class FakeResponse:
+    raw = None
+
+
+def test_stopping_reports_when_the_server_is_still_reading_images():
+    from core.vision_client import Cancel
+
+    token = Cancel()
+    response = FakeResponse()
+    token._add(response)
+    assert token.cancel() is True                    # no answer text yet: the server is reading the screenshot
+    other = Cancel()
+    other._add(response)
+    other._started(response)
+    assert other.cancel() is False                   # already answering: the server drops it by itself
+
+
+def test_requests_wait_while_the_server_restarts():
+    import time
+
+    from core import vision_client
+    from core.errors import CapriError, Code
+
+    client = vision_client.VisionClient(base_url="http://127.0.0.1:9", timeout=5)
+    result = {}
+
+    def ask():
+        started = time.monotonic()
+        try:
+            client._post({}, stream=False)
+        except CapriError as error:
+            result["code"], result["waited"] = error.code, time.monotonic() - started
+
+    vision_client.hold_requests()
+    worker = threading.Thread(target=ask)
+    worker.start()
+    time.sleep(0.3)
+    assert worker.is_alive()                         # held while the server restarts
+    vision_client.release_requests()
+    worker.join(5)
+    assert result["code"] == Code.SERVER_CRASHED and result["waited"] >= 0.3

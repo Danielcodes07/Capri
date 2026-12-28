@@ -9,6 +9,7 @@ import base64
 import hashlib
 import io
 import json
+import socket
 import threading
 import time
 from collections import OrderedDict
@@ -38,6 +39,73 @@ class VisionAnswer:
     remembered: bool = False
 
 
+def _shut(response: requests.Response) -> None:
+    """Shut the socket under a response. Unlike response.close(), this doesn't wait for the thread reading it, so
+    the read ends at once and llama-server sees the connection drop."""
+    raw = getattr(response, "raw", None)
+    sock = getattr(getattr(raw, "_connection", None), "sock", None)
+    if sock is None:
+        sock = getattr(getattr(getattr(getattr(raw, "_fp", None), "fp", None), "raw", None), "_sock", None)
+    try:
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+_gate = threading.Event()  # cleared while the server restarts; new requests wait for it
+_gate.set()
+
+
+def hold_requests() -> None:
+    _gate.clear()
+
+
+def release_requests() -> None:
+    _gate.set()
+
+
+class Cancel:
+    """Stops VisionPsy2 requests at once. Closing the connection makes llama-server drop the work, except an image it
+    is still reading: that can't be interrupted, so `cancel()` reports it and the caller may restart the server."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._open: set[requests.Response] = set()
+        self._waiting: set[requests.Response] = set()  # no answer text yet: still reading the images
+
+    def cancel(self) -> bool:
+        """Stop every open request. True if the server was still reading images for one of them."""
+        self._event.set()
+        with self._lock:
+            responses = list(self._open)
+            busy = bool(self._waiting)
+        for response in responses:
+            _shut(response)
+        return busy
+
+    def is_set(self) -> bool:
+        return self._event.is_set()
+
+    def _add(self, response: requests.Response) -> None:
+        with self._lock:
+            self._open.add(response)
+            self._waiting.add(response)
+        if self._event.is_set():
+            _shut(response)
+            raise CapriError(Code.INTERRUPTED, "stopped")
+
+    def _started(self, response: requests.Response) -> None:
+        with self._lock:
+            self._waiting.discard(response)
+
+    def _remove(self, response: requests.Response) -> None:
+        with self._lock:
+            self._open.discard(response)
+            self._waiting.discard(response)
+
+
 def _fit(image: Image.Image, max_side: int) -> Image.Image:
     if max(image.size) <= max_side:
         return image
@@ -56,9 +124,11 @@ class VisionClient:
     _memory: OrderedDict[str, VisionAnswer] = OrderedDict()
     _memory_lock = threading.Lock()
 
-    def __init__(self, base_url: str | None = None, timeout: float = config.VISION_REQUEST_TIMEOUT_S):
+    def __init__(self, base_url: str | None = None, timeout: float = config.VISION_REQUEST_TIMEOUT_S,
+                 cancel: Cancel | None = None):
         self.base_url = base_url or f"http://{config.HOST}:{config.VISION_PORT}"
         self.timeout = timeout
+        self.cancel = cancel  # when given, requests stream so they can be dropped mid-way
 
     def _payload(self, images: Sequence[Image.Image], prompt: str, max_tokens: int, stream: bool, max_side: int,
                  grammar: str | None = None, follow_up: str | None = None) -> dict:
@@ -85,10 +155,66 @@ class VisionClient:
         started = time.monotonic()
         payload = self._payload(images, prompt, 0, False, max_side)
         payload["add_generation_prompt"] = False  # end exactly where the question message will begin
-        self._post(payload, stream=False)
+        if self.cancel is not None:
+            self._collect(payload)
+        else:
+            self._post(payload, stream=False)
         return round(time.monotonic() - started, 2)
 
+    def _events(self, response: requests.Response) -> Iterator[dict]:
+        for raw in response.iter_lines(decode_unicode=True):
+            if not raw or not raw.startswith("data:"):
+                continue
+            if self.cancel is not None:
+                self.cancel._started(response)
+            data = raw[5:].strip()
+            if data == "[DONE]":
+                return
+            try:
+                event = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                yield event
+
+    def _opened(self, payload: dict) -> requests.Response:
+        """A streaming request that `self.cancel` can drop."""
+        if self.cancel is not None and self.cancel.is_set():
+            raise CapriError(Code.INTERRUPTED, "stopped")
+        response = self._post(payload, stream=True)
+        if self.cancel is not None:
+            self.cancel._add(response)
+        return response
+
+    def _closed(self, response: requests.Response) -> None:
+        if self.cancel is not None:
+            self.cancel._remove(response)
+        response.close()
+
+    def _collect(self, payload: dict) -> tuple[str, dict]:
+        """Send a request as a stream and gather the whole answer: (text, usage)."""
+        response = self._opened(dict(payload, stream=True, stream_options={"include_usage": True}))
+        parts: list[str] = []
+        usage: dict = {}
+        try:
+            for event in self._events(response):
+                choices = event.get("choices") or []
+                if choices:
+                    parts.append((choices[0].get("delta") or {}).get("content") or "")
+                usage = event.get("usage") or usage
+        except Exception as error:
+            if self.cancel is not None and self.cancel.is_set():
+                raise CapriError(Code.INTERRUPTED, "stopped") from error
+            raise CapriError(Code.MODEL_BAD_RESPONSE, f"stream broke: {error}") from error
+        finally:
+            self._closed(response)
+        if self.cancel is not None and self.cancel.is_set():
+            raise CapriError(Code.INTERRUPTED, "stopped")
+        return "".join(parts), usage
+
     def _post(self, payload: dict, stream: bool) -> requests.Response:
+        if not _gate.wait(self.timeout):
+            raise CapriError(Code.MODEL_TIMEOUT, "the model server did not come back after a restart")
         try:
             response = requests.post(
                 f"{self.base_url}/v1/chat/completions", json=payload, timeout=self.timeout, stream=stream
@@ -121,13 +247,16 @@ class VisionClient:
                 VisionClient._memory.move_to_end(key)
                 return VisionAnswer(remembered.text, 0.0, remembered.prompt_tokens, remembered.completion_tokens,
                                     remembered=True)
-        response = self._post(payload, stream=False)
-        try:
-            body = response.json()
-            text = body["choices"][0]["message"].get("content") or ""
-        except (ValueError, KeyError, IndexError, TypeError) as error:
-            raise CapriError(Code.MODEL_BAD_RESPONSE, "unreadable JSON") from error
-        usage = body.get("usage") or {}
+        if self.cancel is not None:
+            text, usage = self._collect(payload)
+        else:
+            response = self._post(payload, stream=False)
+            try:
+                body = response.json()
+                text = body["choices"][0]["message"].get("content") or ""
+            except (ValueError, KeyError, IndexError, TypeError) as error:
+                raise CapriError(Code.MODEL_BAD_RESPONSE, "unreadable JSON") from error
+            usage = body.get("usage") or {}
         answer = VisionAnswer(
             text=text.strip(),
             seconds=round(time.monotonic() - started, 2),
@@ -148,16 +277,16 @@ class VisionClient:
         max_side: int = config.MAX_MODEL_IMAGE_SIDE,
         follow_up: str | None = None,
     ) -> Iterator[str]:
-        response = self._post(self._payload(images, prompt, max_tokens, True, max_side, follow_up=follow_up), stream=True)
-        for raw in response.iter_lines(decode_unicode=True):
-            if not raw or not raw.startswith("data:"):
-                continue
-            data = raw[5:].strip()
-            if data == "[DONE]":
-                return
-            try:
-                delta = json.loads(data)["choices"][0].get("delta", {}).get("content")
-            except (ValueError, KeyError, IndexError):
-                continue
-            if delta:
-                yield delta
+        response = self._opened(self._payload(images, prompt, max_tokens, True, max_side, follow_up=follow_up))
+        try:
+            for event in self._events(response):
+                choices = event.get("choices") or []
+                delta = (choices[0].get("delta") or {}).get("content") if choices else None
+                if delta:
+                    yield delta
+        except Exception as error:
+            if self.cancel is not None and self.cancel.is_set():
+                raise CapriError(Code.INTERRUPTED, "stopped") from error
+            raise
+        finally:
+            self._closed(response)

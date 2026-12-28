@@ -50,8 +50,6 @@ def test_on_screen_targets_become_click_steps(goal, steps):
     ("press Ctrl + C", "key", "", "ctrl+c"),
     ("press the down arrow", "key", "", "down"),
     ("scroll down", "scroll", "", "down"),
-    ("type hello world in the search box", "type", "search box", "hello world"),
-    ("fill in the email field with sam@example.com", "type", "email field", "sam@example.com"),
 ])
 def test_everyday_requests_use_the_quickest_route(goal, kind, target, text, monkeypatch):
     monkeypatch.setattr("core.intent.sys.platform", "win32")
@@ -66,40 +64,42 @@ def test_open_tries_the_names_shown_on_screen_and_keeps_the_wording_for_an_icon_
     assert assess("open the File menu").steps[0].kind == "click"   # a menu, not an app
 
 
-def test_typing_keeps_quoted_text_whole_and_finds_the_window_or_box():
-    step = assess('type "I came, I saw and I left" in Notepad').steps[0]
-    assert (step.kind, step.text, step.window, step.target) == ("type", "I came, I saw and I left", "Notepad", "")
-    step = assess("type I live in London").steps[0]
-    assert step.text == "I live in London" and not step.window and not step.target
-    step = assess("type youtube.com in the address bar and press enter").steps[0]
-    assert step.focus_key == "ctrl+l" and step.enter and step.text == "youtube.com"
+@pytest.mark.parametrize("goal", [
+    "type hello world in the search box", 'type "I came, I saw and I left" in Notepad', "type I live in London",
+    "fill in the email field with sam@example.com", "write an email to my boss", "enter my password",
+    "type my password hunter2 in the password field", "search for cats in the search box", "paste it here",
+])
+def test_typing_is_refused_with_what_it_can_do_instead(goal):
+    result = assess(goal)
+    assert not result.supported and not result.needs_model
+    assert result.message == "I can't type text."
+    assert "`click the search box`" in result.suggestion
+    assert "hunter2" not in result.text()
+
+
+def test_a_request_that_needs_typing_offers_the_part_before_it():
+    result = assess("open notepad and type hello")
+    assert result.message == "I can't type text."
+    assert result.suggestion == "I can do this part: `open notepad`. Then type it yourself."
+    result = assess("click the search box and type cats and press enter")
+    assert result.suggestion == "I can do this part: `click the search box`. Then type it yourself."
+
+
+def test_clicking_a_box_and_pressing_enter_still_work():
+    assert [s.kind for s in assess("click the search box").steps] == ["click"]
+    assert [(s.kind, s.text) for s in assess("press enter").steps] == [("key", "enter")]
 
 
 def test_steps_merge_into_fewer_surer_ones():
-    steps = assess("click the search box and type cats and press enter").steps
-    assert len(steps) == 1 and (steps[0].kind, steps[0].target, steps[0].text, steps[0].enter) == \
-        ("type", "Search box", "cats", True)
     steps = assess("open chrome and go to github.com").steps
     assert len(steps) == 1 and (steps[0].kind, steps[0].browser) == ("open_url", "chrome")
     steps = assess("open youtube and search for cats").steps
     assert [(s.kind, s.target, s.text) for s in steps] == [("search", "youtube", "cats")]
     steps = assess("go to youtube.com and search for cats").steps
     assert [(s.kind, s.target) for s in steps] == [("search", "youtube")]
-    steps = assess("click New Document and type hello").steps
-    assert [s.kind for s in steps] == ["click", "type"]   # a button, not a box: typed where the cursor ends up
 
 
-def test_passwords_are_masked_and_always_ask():
-    for goal in ("type my password hunter2 in the password field", "enter hunter2 as my password",
-                 "click the password box and type hunter2"):
-        step = assess(goal).steps[0]
-        assert step.kind == "type" and step.secret and step.text == "hunter2", goal
-        assert step.sensitive
-        assert "hunter2" not in step.said and "hunter2" not in step.describe()
-        assert "7 characters" in step.describe()
-
-
-def test_sensitive_requests_make_their_clicks_and_typing_ask():
+def test_sensitive_requests_make_their_clicks_ask():
     steps = assess("go to paypal.com and click Send money").steps
     assert steps[0].kind == "open_url" and not steps[0].sensitive      # opening a page is harmless
     assert steps[1].kind == "click" and steps[1].sensitive
@@ -108,7 +108,6 @@ def test_sensitive_requests_make_their_clicks_and_typing_ask():
 
 
 @pytest.mark.parametrize("goal, says", [
-    ("write an email to my boss", "don't write emails"),
     ("drag the file to the recycle bin", "can't drag"),
     ("scroll until you see Pricing", "can't scroll until"),
     ("scroll left", "only scroll up or down"),
@@ -119,7 +118,6 @@ def test_sensitive_requests_make_their_clicks_and_typing_ask():
     ("go to javascript:alert(1)", "only open http and https"),
     ("close all windows", "one window at a time"),
     ("shut down the computer", "shut down"),
-    ("type my password", "don't know your passwords"),
     ("what is on my screen?", "question"),
     ("click it", "couldn't tell what to click"),
     ("", "Tell me what to do"),
@@ -149,7 +147,6 @@ def test_planner_steps_are_checked_by_the_same_rules():
     assert result.steps[1].sensitive                      # a sign-in always asks
     bad = assess_steps("x", [command_from_plan({"do": "press_key", "what": "alt+f4", "text": ""})], from_model=True)
     assert not bad.supported and not bad.needs_model
-    assert command_from_plan({"do": "type", "what": "search", "text": 'say "hi"'}) == "type 'say \"hi\"' in the search box"
 
 
 def test_doable_part_of_a_mixed_request_is_offered():

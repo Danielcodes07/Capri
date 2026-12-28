@@ -5,8 +5,9 @@
   Enter (approve) or Esc (cancel). Full control: acts without asking, except sign-ins, passwords, payments,
   sending, deleting and installing, which always ask.
 - No answer before the timeout = cancel. Never auto-approves a sensitive step.
-- Esc, the stop hotkey, the Stop button or the pyautogui corner failsafe stop it, even partway through typing.
-- Typing only happens while the intended app is in front, never into Capri. Passwords are never shown or logged.
+- Esc, the stop hotkey, the Stop button or the pyautogui corner failsafe stop it; the pop-up is ready for a new
+  request at once, and anything the stopped run still reports is ignored.
+- It can't type text: it says so and suggests what it can do instead.
 - STOP from VisionPsy2 always wins. Logs go to runs/live/ (screenshot saving can be turned off).
 """
 from __future__ import annotations
@@ -16,22 +17,24 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QMetaObject, QObject, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from agent.direct import Desk, run_direct
-from agent.loop import AgentConfig, Approval, Typing
+from agent.loop import AgentConfig, Approval
 from agent.runner import run_goal
 from assistant import theme
 from core import config
 from core.actions import RealExecutor
-from core.intent import CAPABILITY, EXAMPLES, Step, assess, assess_steps, field_targets
+from core.errors import CapriError, Code
+from core.intent import CAPABILITY, EXAMPLES, Step, assess, assess_steps
 from core.launcher import Launcher
 from core.logging_utils import RunLogger
 from core.marks import Box
 from core.planner import LlmPlanner
 from core.screen import Capture, capture
+from core.vision_client import Cancel
 from core.windows import WindowError, WindowInfo, Windows
 
 log = logging.getLogger("capri.live")
@@ -72,11 +75,12 @@ class Highlight(QWidget):
 
 
 class UiBridge(QObject):
-    hide_ui = Signal()
-    show_ui = Signal()
-    ask_approval = Signal(object)
-    progress = Signal(str)
-    finished = Signal(dict)
+    # each signal carries the AgentThread that sent it, so a stopped run can't change the pop-up
+    hide_ui = Signal(object)
+    show_ui = Signal(object)
+    ask_approval = Signal(object, object)
+    progress = Signal(object, str)
+    finished = Signal(object, dict)
 
 
 def plan_heading(steps: list[Step], full_control: bool) -> str:
@@ -95,39 +99,59 @@ class AgentThread(QThread):
         self.live = live
         self.steps = steps   # None: ask the planner model to split `goal` into steps first
         self.goal = goal
+        self.stop_flag = threading.Event()
+        self.cancel = Cancel()  # drops this run's VisionPsy2 requests
+
+    def stop(self) -> bool:
+        """True if VisionPsy2 was still reading a screenshot for this run."""
+        self.stop_flag.set()
+        return self.cancel.cancel()
+
+    def capture(self) -> Capture:
+        return self.live.capture_without_ui(self)
+
+    def approve(self, request: Approval) -> bool:
+        return self.live.approve(request, self)
 
     def run(self) -> None:
+        try:
+            outcome = self._run()
+        except CapriError as error:
+            outcome = {"status": "interrupted" if error.code == Code.INTERRUPTED else "error", "reason": str(error)}
+        except Exception as error:  # noqa: BLE001 (reported in the pop-up, never raised into Qt)
+            log.exception("agent run failed")
+            outcome = {"status": "error", "reason": str(error)}
+        self.live.bridge.finished.emit(self, outcome)
+
+    def _run(self) -> dict:
         live = self.live
         if not live.assistant.starter.is_ready.wait(600):
-            live.bridge.finished.emit({"status": "error", "reason": "the model did not finish loading"})
-            return
+            return {"status": "error", "reason": "the model did not finish loading"}
         try:
             executor = RealExecutor()
         except Exception as error:
-            live.bridge.finished.emit({"status": "error", "reason": f"cannot control the mouse: {error}"})
-            return
+            return {"status": "error", "reason": f"cannot control the mouse: {error}"}
         steps = self.steps
         if steps is None:
             steps, reply = live.plan(self.goal)
             if steps is None:
-                live.bridge.finished.emit({"status": "unsupported", "text": reply})
-                return
-            live.bridge.progress.emit(plan_heading(steps, live.full_control()) + "\n\nWorking…")
+                return {"status": "unsupported", "text": reply}
+            live.bridge.progress.emit(self, plan_heading(steps, live.full_control()) + "\n\nWorking…")
         desk = Desk(launcher=live.launcher, windows=live.windows, executor=executor,
-                    capture_screen=live.capture_without_ui, approve=live.approve,
-                    should_stop=live.stop_flag.is_set, work_window=live.work_window)
+                    capture_screen=self.capture, approve=self.approve,
+                    should_stop=self.stop_flag.is_set, work_window=live.work_window)
         run_folder = time.strftime("%Y%m%d-%H%M%S")
         total = len(steps)
         outcome: dict = {}
         says: list[str] = []
         index, step = 0, steps[0]
         for index, step in enumerate(steps, start=1):
-            if live.stop_flag.is_set():
+            if self.stop_flag.is_set():
                 outcome = {"status": "interrupted"}
                 break
             if index > 1:
                 time.sleep(STEP_PAUSE_S)  # let a menu or window finish appearing before the next step
-                live.bridge.progress.emit(f"**Agent:** step {index} of {total}: {step.describe()}\n\nWorking…")
+                live.bridge.progress.emit(self, f"**Agent:** step {index} of {total}: {step.describe()}\n\nWorking…")
             folder = config.RUNS_DIR / "live" / (run_folder if total == 1 else f"{run_folder}-step{index}")
             outcome = self._run_step(step, folder, executor, desk)
             outcome["folder"] = str(folder)
@@ -136,24 +160,20 @@ class AgentThread(QThread):
                 break
             says.append(done_sentence(outcome))
         outcome.update(step_index=index, step_total=total, step_goal=step.describe(), says=says)
-        live.bridge.finished.emit(outcome)
+        return outcome
 
     def _run_step(self, step: Step, folder: Path, executor, desk: Desk) -> dict:
         live = self.live
         save = bool(live.assistant.settings.get("agent_save_screenshots", True))
-        on_screen = dict(capture_screen=live.capture_without_ui, approve=live.approve, should_stop=live.stop_flag.is_set,
+        on_screen = dict(capture_screen=self.capture, approve=self.approve, should_stop=self.stop_flag.is_set,
                          save_images=save, settings=AgentConfig(max_steps=LIVE_MAX_STEPS, timeout_s=LIVE_TIMEOUT_S),
-                         sensitive=step.sensitive)
+                         sensitive=step.sensitive, cancel=self.cancel)
         if step.kind == "click":
             return run_goal(step.target, folder, live.assistant.models, executor, **on_screen)
-        if step.kind == "type" and step.target:
-            goal = "click " + field_targets(step.target)[0]
-            return run_goal(goal, folder, live.assistant.models, executor, typing=Typing(step.text, step.enter, step.secret),
-                            focus_check=live.focus_check, **on_screen)
         outcome = run_direct(step, desk, RunLogger(folder, save_images=save))
-        if outcome.get("status") == "unresolved":  # not an installed app: look for its icon on screen
-            live.bridge.progress.emit(f"**Agent:** {step.describe()}\n\nIt isn't in the Start menu, so I'm looking "
-                                      "for it on the screen…")
+        if outcome.get("status") == "unresolved" and not self.stop_flag.is_set():  # not installed: look on screen
+            live.bridge.progress.emit(self, f"**Agent:** {step.describe()}\n\nIt isn't in the Start menu, so I'm "
+                                      "looking for it on the screen…")
             return run_goal(step.target, folder.with_name(folder.name + "-screen"), live.assistant.models, executor,
                             **on_screen)
         return outcome
@@ -163,7 +183,6 @@ class LiveAgent:
     def __init__(self, assistant):
         self.assistant = assistant
         self.popup = assistant.popup
-        self.stop_flag = threading.Event()
         self.bridge = UiBridge()
         self.bridge.hide_ui.connect(self._hide_ui)
         self.bridge.show_ui.connect(self._show_ui)
@@ -172,6 +191,7 @@ class LiveAgent:
         self.bridge.finished.connect(self._finished)
         self.highlight = Highlight()
         self.thread: AgentThread | None = None
+        self._retired: list[AgentThread] = []  # stopped runs still finishing; kept so Qt doesn't delete them
         self.launcher = Launcher()
         self.launcher.warm_up()
         self.windows = Windows()
@@ -183,7 +203,8 @@ class LiveAgent:
         self.awaiting = False
 
     def is_running(self) -> bool:
-        return self.thread is not None and self.thread.isRunning()
+        thread = self.thread
+        return thread is not None and thread.isRunning() and not thread.stop_flag.is_set()
 
     def full_control(self) -> bool:
         return self.assistant.settings.get("agent_confirm") == "full_control"
@@ -197,7 +218,6 @@ class LiveAgent:
         if not assessment.supported and not can_plan:
             self.popup.show_message(assessment.text())
             return
-        self.stop_flag.clear()
         self.last_window = None
         self.popup.setAttribute(Qt.WA_ShowWithoutActivating, True)  # the app being worked on keeps the focus
         self.popup.set_agent_running(True)
@@ -223,9 +243,18 @@ class LiveAgent:
         return assessment.steps, ""
 
     def stop(self) -> None:
-        self.stop_flag.set()
+        """Stop the run and make the pop-up ready for a new request straight away."""
+        thread = self.thread
+        if thread is None or thread.stop_flag.is_set() or not thread.isRunning():
+            return
+        busy = thread.stop()
         self._approved = False
         self._decision.set()
+        if busy:
+            self.assistant.models.restart_vision()
+        self._retired.append(thread)
+        thread.finished.connect(lambda t=thread: self._retired.remove(t) if t in self._retired else None)
+        self._reset_ui("**Stopped by you.**")
 
     def handle_escape(self) -> None:
         if self.awaiting:
@@ -241,19 +270,23 @@ class LiveAgent:
         self._decision.set()
         return True
 
-    def capture_without_ui(self) -> Capture:
+    def capture_without_ui(self, thread: AgentThread) -> Capture:
+        if thread.stop_flag.is_set():
+            raise CapriError(Code.INTERRUPTED, "stopped")
         self._ui_hidden.clear()
-        self.bridge.hide_ui.emit()
+        self.bridge.hide_ui.emit(thread)
         self._ui_hidden.wait(3)
         try:
+            if thread.stop_flag.is_set():
+                raise CapriError(Code.INTERRUPTED, "stopped")
             shot = capture()
             self._backdrop = shot.image
             return shot
         finally:
-            self.bridge.show_ui.emit()
+            self.bridge.show_ui.emit(thread)
 
     def work_window(self) -> WindowInfo | None:
-        """Where typing and keys go: the window the agent last worked in, else the one in front when Capri opened,
+        """Where keys and scrolling go: the window the agent last worked in, else the one in front when Capri opened,
         else the front-most window."""
         try:
             windows = self.windows.list()
@@ -273,45 +306,45 @@ class LiveAgent:
         if active is not None:
             self.last_window = active
 
-    def focus_check(self) -> str | None:
-        """Before typing into a clicked box: refuse if Capri has the focus or it can't be checked."""
-        try:
-            active = self.windows.active()
-        except WindowError:
-            return "I can't check which window has the focus on this computer, so I didn't type anything."
-        if active is None:
-            return "Capri's window had the focus, so I didn't type anything."
-        return None
+    def _current(self, thread: AgentThread) -> bool:
+        return thread is self.thread and not thread.stop_flag.is_set()
 
-    def _hide_ui(self) -> None:
+    def _hide_ui(self, thread: AgentThread) -> None:
+        if not self._current(thread):
+            self._ui_hidden.set()
+            return
         self.highlight.hide()
         self.assistant.pulse.stop()
         self.popup.hide()
         QTimer.singleShot(theme.RECAPTURE_SETTLE_MS, self._ui_hidden.set)
 
-    def _show_ui(self) -> None:
+    def _show_ui(self, thread: AgentThread) -> None:
         backdrop, self._backdrop = self._backdrop, None
         if backdrop is not None:
             self.popup.set_backdrop(backdrop)
-        if self.is_running():
+        if self._current(thread):
             self.popup.setWindowOpacity(1.0)
             self.popup.show()
 
-    def approve(self, request: Approval) -> bool:
-        if self.stop_flag.is_set():
+    def approve(self, request: Approval, thread: AgentThread) -> bool:
+        if thread.stop_flag.is_set():
             return False
         if self.full_control() and not request.sensitive:
             return True
         self._decision.clear()
         self._approved = False
-        self.bridge.ask_approval.emit(request)
+        self.bridge.ask_approval.emit(thread, request)
         timeout = float(self.assistant.settings.get("agent_approval_timeout_s", 30))
         answered = self._decision.wait(timeout)
-        self.awaiting = False
-        self.highlight.hide()
-        return answered and self._approved and not self.stop_flag.is_set()
+        if self._current(thread):
+            self.awaiting = False
+            QMetaObject.invokeMethod(self.highlight, "hide", Qt.QueuedConnection)
+        return answered and self._approved and not thread.stop_flag.is_set()
 
-    def _show_approval(self, request: Approval) -> None:
+    def _show_approval(self, thread: AgentThread, request: Approval) -> None:
+        if not self._current(thread):
+            self._decision.set()
+            return
         self.awaiting = True
         if request.box is not None and request.shot is not None:
             self.highlight.show_box(request.box, request.shot)
@@ -325,18 +358,27 @@ class LiveAgent:
         self.popup.show()
         self.popup._take_focus()
 
-    def _progress(self, text: str) -> None:
-        self.popup.set_thinking(True)
-        self.popup.show_message(text)
+    def _progress(self, thread: AgentThread, text: str) -> None:
+        if self._current(thread):
+            self.popup.set_thinking(True)
+            self.popup.show_message(text)
 
-    def _finished(self, outcome: dict) -> None:
+    def _finished(self, thread: AgentThread, outcome: dict) -> None:
+        if self._current(thread):
+            self._reset_ui(outcome_message(outcome))
+
+    def _reset_ui(self, message: str) -> None:
         self.awaiting = False
         self.highlight.hide()
         self.popup.setAttribute(Qt.WA_ShowWithoutActivating, False)
         self.popup.set_agent_running(False)
         self.popup.set_thinking(False)
-        self.popup.show_message(outcome_message(outcome))
-        self.popup.open()
+        self.popup.show_message(message)
+        if self.popup.isVisible():
+            self.popup.setWindowOpacity(1.0)
+            self.popup._take_focus()
+        else:
+            self.popup.open()
 
 
 def _quoted_label(outcome: dict) -> str:
@@ -349,8 +391,6 @@ def done_sentence(outcome: dict) -> str:
     if outcome.get("say"):
         return str(outcome["say"])
     label = _quoted_label(outcome)
-    if outcome.get("typed"):
-        return f"Typed it into {label}." if label else "Typed it."
     if label:
         verb = {"double_click": "Opened", "right_click": "Right-clicked"}.get(str(outcome.get("action")), "Clicked")
         return f"{verb} {label}."
@@ -390,8 +430,6 @@ def _step_message(outcome: dict, first_step: bool) -> str:
         if outcome.get("say"):
             return _bold_first(str(outcome["say"]))
         if vision.get("decision") == "after_action":
-            if outcome.get("typed"):
-                return "**I typed it, but I couldn't see the text in the box.** Check it before going on."
             return "**Stopped.** I couldn't confirm the last step worked."
         if vision.get("reason") == "not_found":
             what = _quoted_label(outcome) or "that"

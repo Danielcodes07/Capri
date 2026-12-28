@@ -1,16 +1,16 @@
-"""Small painted widgets: icon buttons, the drag bar, the pill text box and the liquid-glass panel."""
+"""Small painted widgets: icon buttons, a toggle switch, the drag bar, the pill text box and the liquid-glass panel."""
 from __future__ import annotations
 
 import math
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QConicalGradient, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QWidget
 
 from assistant import theme
 
-ICONS = ("plus", "send", "circle", "mic", "refresh", "close", "stop", "agent", "copy", "check", "bolt")
+ICONS = ("plus", "send", "circle", "mic", "refresh", "close", "stop", "agent", "copy", "check")
 
 
 class IconButton(QAbstractButton):
@@ -143,10 +143,98 @@ class IconButton(QAbstractButton):
             p.drawLine(QPointF(c.x(), c.y() - s * 0.9), QPointF(c.x(), c.y() - s * 1.3))
             p.setBrush(ink)
             p.drawEllipse(QPointF(c.x(), c.y()), s * 0.28, s * 0.28)
-        elif self.icon == "bolt":
-            p.drawPolygon([QPointF(c.x() + s * 0.25, c.y() - s * 1.15), QPointF(c.x() - s * 0.6, c.y() + s * 0.15),
-                           QPointF(c.x() - s * 0.02, c.y() + s * 0.15), QPointF(c.x() - s * 0.25, c.y() + s * 1.15),
-                           QPointF(c.x() + s * 0.6, c.y() - s * 0.15), QPointF(c.x() + s * 0.02, c.y() - s * 0.15)])
+
+
+class ToggleSwitch(QAbstractButton):
+    """A labelled on/off switch: a pill track with a sliding knob."""
+
+    hovered = Signal(object, bool)
+    TRACK_W, TRACK_H, GAP = 34, 20, 7
+
+    def __init__(self, label: str, hint: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.label = label
+        self.set_hint(hint)
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setObjectName("hint")  # small text, from the theme stylesheet
+        self._knob = 0.0  # 0 = off (left), 1 = on (right)
+        self._anim = QVariantAnimation(self, duration=160)
+        self._anim.valueChanged.connect(self._on_slide)
+        self.toggled.connect(self._slide)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        return QSize(self.fontMetrics().horizontalAdvance(self.label) + self.GAP + self.TRACK_W + 6, theme.ICON_BUTTON)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.FontChange:  # the stylesheet's font arrives after construction
+            self.updateGeometry()
+
+    def set_hint(self, hint: str) -> None:
+        self.hint = hint
+        self.setAccessibleName(hint)
+
+    def set_on(self, on: bool) -> None:
+        """Change the state without emitting `clicked` (the knob still slides)."""
+        self.setChecked(on)
+
+    def _slide(self, on: bool) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self._knob)
+        self._anim.setEndValue(1.0 if on else 0.0)
+        self._anim.start()
+
+    def _on_slide(self, value: float) -> None:
+        self._knob = value
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        self.hovered.emit(self, True)
+        self.update()
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        self.hovered.emit(self, False)
+        self.update()
+
+    def mousePressEvent(self, event) -> None:
+        self.hovered.emit(self, False)
+        super().mousePressEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        hovered = self.underMouse() or self.hasFocus()
+        text_w = self.width() - self.TRACK_W - self.GAP - 6
+        p.setPen(QColor(theme.TEXT if hovered or self.isChecked() else theme.TEXT_MUTED))
+        p.drawText(QRectF(0, 0, text_w, self.height()), Qt.AlignVCenter | Qt.AlignLeft, self.label)
+        track = QRectF(text_w + self.GAP, (self.height() - self.TRACK_H) / 2, self.TRACK_W, self.TRACK_H)
+        radius = self.TRACK_H / 2
+        off = QColor(theme.PANEL_RAISED)
+        p.setPen(QPen(QColor(theme.TEAL if hovered else theme.PANEL_BORDER), 1))
+        p.setBrush(off)
+        p.drawRoundedRect(track, radius, radius)
+        if self._knob > 0:
+            grad = QLinearGradient(track.topLeft(), track.bottomRight())
+            for stop, color in zip((0.0, 0.5, 1.0), theme.GRADIENT):
+                grad.setColorAt(stop, QColor(color))
+            p.setOpacity(self._knob)
+            p.setPen(Qt.NoPen)
+            p.setBrush(grad)
+            p.drawRoundedRect(track, radius, radius)
+            p.setOpacity(1.0)
+        knob_d = self.TRACK_H - 6
+        x = track.left() + 3 + (track.width() - 6 - knob_d) * self._knob
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.TEXT if self._knob > 0.5 else theme.TEXT_MUTED))
+        p.drawEllipse(QRectF(x, track.top() + 3, knob_d, knob_d))
 
 
 class HoverHint(QWidget):

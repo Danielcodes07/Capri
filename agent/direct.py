@@ -1,5 +1,5 @@
-"""Steps that need no on-screen search: open a website, a search, an app or a folder; act on a window; press keys,
-scroll, or type where the cursor is. Each asks first when it should, and checks that it worked.
+"""Steps that need no on-screen search: open a website, a search, an app or a folder; act on a window; press keys
+or scroll. Each asks first when it should, and checks that it worked.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from PIL import Image
 
 from agent.loop import Approval, Approver
-from core.actions import Executor, type_text
+from core.actions import Executor
 from core.errors import CapriError, Code
 from core.intent import Step, display_url, key_label
 from core.launcher import LaunchError, Launcher, Resolved, search_url
@@ -26,7 +26,6 @@ URL_WAIT_STEPS_S = (0.4, 0.6, 0.8, 1.0, 1.5, 2.0, 2.0, 2.0)               # abou
 APP_WAIT_STEPS_S = (0.5, 0.8, 1.0, 1.5, 2.0, 2.0, 2.0, 3.0, 3.0, 4.0)     # about 20 s: Office apps are slow
 OPENED_PERCENT = 1.5
 MOVED_PERCENT = 0.05
-FOCUS_KEY_SETTLE_S = 0.2
 SCROLL_CLICKS = 5
 DONE_VERBS = {"close": "Closed", "minimize": "Minimised", "maximize": "Maximised", "restore": "Restored",
               "focus": "Switched to"}
@@ -43,7 +42,7 @@ class Desk:
     capture_screen: Callable[[], Capture]
     approve: Approver | None = None
     should_stop: Callable[[], bool] = lambda: False
-    work_window: Callable[[], WindowInfo | None] = lambda: None   # where typing and keys go when no window is named
+    work_window: Callable[[], WindowInfo | None] = lambda: None   # where keys and scrolling go when no window is named
 
 
 def _short(text: str, size: int = 50) -> str:
@@ -69,7 +68,7 @@ def run_direct(step: Step, desk: Desk, logger: RunLogger) -> dict:
 def _asked(desk: Desk, step: Step, summary: str, window_title: str = "") -> bool:
     if desk.approve is None:
         return True
-    sensitive = step.sensitive or sensitive_reason(window_title) or ("a sign-in or password step" if step.secret else "")
+    sensitive = step.sensitive or sensitive_reason(window_title)
     return bool(desk.approve(Approval(step.kind, summary, sensitive=sensitive)))
 
 
@@ -181,18 +180,13 @@ def _target_window(step: Step, desk: Desk) -> WindowInfo:
     window = desk.work_window()
     if window is None:
         raise WindowError("I couldn't tell which window to use. Click into it first, or name it, "
-                          "like `type hello in Notepad`.")
+                          "like `scroll down in Chrome`.")
     return window
 
 
 def _bring_forward(desk: Desk, window: WindowInfo) -> None:
     if not desk.windows.activate(window.handle):
         raise WindowError(f"I couldn't bring “{_short(window.title)}” to the front, so I didn't do anything.")
-
-
-def _still_in_front(desk: Desk, window: WindowInfo) -> bool:
-    active = desk.windows.active()
-    return active is not None and active.handle == window.handle
 
 
 def _key(step: Step, desk: Desk, logger: RunLogger) -> dict:
@@ -225,34 +219,7 @@ def _scroll(step: Step, desk: Desk, logger: RunLogger) -> dict:
     return logger.finish("done", f"{changed}% of the screen changed", say=f"Scrolled {step.text}.")
 
 
-def _type(step: Step, desk: Desk, logger: RunLogger) -> dict:
-    window = _target_window(step, desk)
-    what = f"the password ({len(step.text)} characters)" if step.secret else f"“{_short(step.text, 40)}”"
-    where = "the address bar of " if step.focus_key else ""
-    summary = f"Type {what} into {where}“{_short(window.title)}”" + (" and press Enter" if step.enter else "")
-    if not _asked(desk, step, summary, window.title):
-        return _declined(logger)
-    _bring_forward(desk, window)
-    if step.focus_key:
-        desk.executor.perform("key", None, None, None, text=step.focus_key)
-        time.sleep(FOCUS_KEY_SETTLE_S)
-    if not _still_in_front(desk, window):
-        return logger.finish("stop", "another window came to the front before typing", typed=False,
-                             say="Another window came to the front, so I didn't type anything.")
-    type_text(desk.executor, step.text, desk.should_stop)
-    if not _still_in_front(desk, window):
-        logger.event("type", characters=len(step.text), enter=False, secret=step.secret, completed=False)
-        return logger.finish("stop", "another window came to the front while typing", typed=True,
-                             say="Another window came to the front while I was typing, so I stopped.")
-    if step.enter:
-        desk.executor.perform("key", None, None, None, text="enter")
-    logger.event("type", characters=len(step.text), enter=step.enter, secret=step.secret)  # never the text itself
-    typed = "the password" if step.secret else "it"
-    return logger.finish("done", "typed with the window in front", typed=True,
-                         say=f"Typed {typed} into “{_short(window.title, 40)}”" + (" and pressed Enter." if step.enter else "."))
-
-
 HANDLERS: dict[str, Callable[[Step, Desk, RunLogger], dict]] = {
     "open_url": _open_url, "search": _open_url, "open_app": _open_app, "window": _window, "key": _key,
-    "scroll": _scroll, "type": _type,
+    "scroll": _scroll,
 }

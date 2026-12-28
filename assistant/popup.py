@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPlainTextEdit, QSizePolicy,
 
 from assistant import placement, theme
 from assistant.glass import LiquidGlass, water_energy
-from assistant.widgets import DragBar, GlowFrame, HoverHint, IconButton, PillField
+from assistant.widgets import DragBar, GlowFrame, HoverHint, IconButton, PillField, ToggleSwitch
 from assistant.win_focus import force_foreground
 
 INPUT_MAX_LINES = 5
@@ -30,6 +30,7 @@ class InputBox(QPlainTextEdit):
     submitted = Signal()
     image_pasted = Signal(QImage)
     files_dropped = Signal(list)
+    height_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -38,7 +39,7 @@ class InputBox(QPlainTextEdit):
         self.setTabChangesFocus(True)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.document().contentsChanged.connect(self._fit_height)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit_height)
         self._fit_height()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -66,10 +67,19 @@ class InputBox(QPlainTextEdit):
                 return
         super().insertFromMimeData(source)
 
-    def _fit_height(self) -> None:
-        lines = max(1, min(INPUT_MAX_LINES, int(self.document().size().height())))
-        line_px = self.fontMetrics().lineSpacing()
-        self.setFixedHeight(lines * line_px + 20)
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_height()  # a new width re-wraps the text
+
+    def _fit_height(self, *_args) -> None:
+        """Grow with the text (wrapped lines included), up to INPUT_MAX_LINES, then scroll."""
+        lines = max(1, min(INPUT_MAX_LINES, round(self.document().size().height())))
+        height = lines * self.fontMetrics().lineSpacing() + 20
+        full = self.document().size().height() > INPUT_MAX_LINES
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if full else Qt.ScrollBarAlwaysOff)
+        if height != self.height() or self.minimumHeight() != height:
+            self.setFixedHeight(height)
+            self.height_changed.emit()
 
 
 class Popup(QWidget):
@@ -96,6 +106,7 @@ class Popup(QWidget):
         self.anchor: tuple[int, int] | None = None
         self.agent_mode = False
         self.agent_running = False
+        self.answering = False     # an answer is being written: the send button stops it while the box is empty
         self.full_control = False
         if translucent:
             self.setAttribute(Qt.WA_TranslucentBackground)
@@ -198,8 +209,8 @@ class Popup(QWidget):
         self.drag.reset_requested.connect(self.reset_position)
         self.agent_btn = IconButton("agent", "Agent mode: Capri does things on your computer for you", self.frame)
         self.agent_btn.clicked.connect(self._toggle_agent)
-        self.control_btn = IconButton("bolt", FULL_CONTROL_HINTS[False], self.frame)
-        self.control_btn.clicked.connect(lambda: self.full_control_toggled.emit(not self.full_control))
+        self.control_btn = ToggleSwitch("Full control", FULL_CONTROL_HINTS[False], self.frame)
+        self.control_btn.clicked.connect(lambda checked: self.full_control_toggled.emit(checked))
         self.control_btn.hide()
         self.refresh_btn = IconButton("refresh", "Take a new screenshot", self.frame)
         self.refresh_btn.clicked.connect(self.refresh_requested)
@@ -251,6 +262,7 @@ class Popup(QWidget):
 
         row = QHBoxLayout()
         row.setSpacing(6)
+        self.input_row = row
         self.plus_btn = IconButton("plus", "Add an image or document", self.frame)
         self.plus_btn.clicked.connect(self.upload_requested)
         self.input = InputBox(self.frame)
@@ -259,6 +271,7 @@ class Popup(QWidget):
         self.input.image_pasted.connect(self.image_pasted)
         self.input.files_dropped.connect(self.files_dropped)
         self.input.textChanged.connect(self._update_send)
+        self.input.height_changed.connect(self._input_grew)
         self.send_btn = IconButton("send", "Send (Enter)", self.frame, accent=True)
         self.send_btn.clicked.connect(self._send_or_stop)
         policy = self.send_btn.sizePolicy()
@@ -277,15 +290,27 @@ class Popup(QWidget):
         self.input.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         self.hint = HoverHint(self.frame)
-        self._hint_button: IconButton | None = None
+        self._hint_button: QWidget | None = None
+        self._regrow_pending = False
         self._hint_timer = QTimer(self)
         self._hint_timer.setSingleShot(True)
         self._hint_timer.setInterval(theme.HINT_DELAY_MS)
         self._hint_timer.timeout.connect(self._show_hint)
-        for button in self.frame.findChildren(IconButton):
+        for button in self.frame.findChildren(IconButton) + self.frame.findChildren(ToggleSwitch):
             button.hovered.connect(self._on_icon_hover)
 
-    def _on_icon_hover(self, button: IconButton, inside: bool) -> None:
+    def _input_grew(self) -> None:
+        if self.isVisible() and not self._regrow_pending:
+            self._regrow_pending = True
+            QTimer.singleShot(0, self._regrow)
+
+    def _regrow(self) -> None:
+        self._regrow_pending = False
+        for layout in (self.input_shell.layout(), self.input_row, self.body):
+            layout.invalidate()  # cached size hints still hold the old height
+        self.relayout()
+
+    def _on_icon_hover(self, button: QWidget, inside: bool) -> None:
         if inside:
             self._hint_button = button
             self._hint_timer.start()
@@ -309,9 +334,8 @@ class Popup(QWidget):
     def set_full_control(self, on: bool) -> None:
         """Full control: the agent acts without asking, except for sign-ins, passwords, payments, sending and deleting."""
         self.full_control = on
-        self.control_btn.active = on
+        self.control_btn.set_on(on)
         self.control_btn.set_hint(FULL_CONTROL_HINTS[on])
-        self.control_btn.update()
         self._update_placeholder()
 
     def _update_placeholder(self) -> None:
@@ -326,7 +350,19 @@ class Popup(QWidget):
     def _update_send(self) -> None:
         if self.agent_running:
             return
-        self.send_btn.setVisible(bool(self.input.toPlainText().strip()))
+        has_text = bool(self.input.toPlainText().strip())
+        stop = self.answering and not has_text
+        self.send_btn.icon = "stop" if stop else "send"
+        self.send_btn.set_hint("Stop answering (Esc)" if stop else "Send (Enter)")
+        self.send_btn.setVisible(stop or has_text)
+        self.send_btn.update()
+
+    def set_answering(self, answering: bool) -> None:
+        self.answering = answering
+        self._update_send()
+
+    def has_answer_text(self) -> bool:
+        return bool(self._answer_text.strip())
 
     def _submit(self) -> None:
         if self.agent_running:
@@ -337,16 +373,19 @@ class Popup(QWidget):
             self.send_requested.emit(text)
 
     def _send_or_stop(self) -> None:
-        if self.agent_running:
+        if self.agent_running or (self.answering and not self.input.toPlainText().strip()):
             self.stop_requested.emit()
         else:
             self._submit()
 
     def set_agent_running(self, running: bool) -> None:
         self.agent_running = running
-        self.send_btn.icon = "stop" if running else "send"
-        self.send_btn.set_hint("Stop the agent (Esc)" if running else "Send (Enter)")
-        self.send_btn.setVisible(running or bool(self.input.toPlainText().strip()))
+        if not running:
+            self._update_send()
+            return
+        self.send_btn.icon = "stop"
+        self.send_btn.set_hint("Stop the agent (Esc)")
+        self.send_btn.setVisible(True)
         self.send_btn.update()
 
     def set_context(self, label: str, thumbnail: QPixmap | None, clearable: bool) -> None:
