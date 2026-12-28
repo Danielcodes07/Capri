@@ -1,6 +1,6 @@
 """Edge glow: a click-through wave of Capri's colours around the screen edge, driven by state.
 
-States: idle (hidden, no timer), opening (sweeps out from the pop-up), listening (breathes, follows the mic),
+States: idle (hidden, no timer), opening (sweeps out from the pop-up), listening (the rolling hold after opening),
 thinking (faster colour spin, calm waves), speaking, closing (bloom collapses and fades, then idle).
 
 The bloom is a signed-distance field to a rounded rectangle, computed with numpy on a quarter-resolution grid of
@@ -50,8 +50,8 @@ class Look:
 
 LOOKS: dict[str, Look] = {
     "idle": Look(0.0, 0.0, 0.0, 0.1, 1.0, 0.0),
-    "opening": Look(1.0, 95.0, 0.35, 0.22, 2.2, 0.0),
-    "listening": Look(0.85, 80.0, 0.28, 0.12, 1.6, 0.3),
+    "opening": Look(1.0, 95.0, 0.45, 0.22, 6.0, 0.0),
+    "listening": Look(0.85, 80.0, 0.42, 0.15, 5.0, 0.3),  # also the hold after opening
     "thinking": Look(0.75, 60.0, 0.12, 0.5, 2.8, 0.12),
     "speaking": Look(0.85, 75.0, 0.24, 0.25, 2.2, 0.18),
     "closing": Look(0.0, 0.0, 0.0, 0.22, 2.2, 0.0),
@@ -75,9 +75,11 @@ def reveal(u, origin: float, progress: float):
 
 
 def wave(u, t: float, amp: float):
-    """Relative bloom depth around the edge (about 1 ± amp), from two sine waves travelling with phase t."""
+    """Relative bloom depth around the edge (about 1 ± amp): swells and ripples rolling the same way round, at
+    about the same speed, so the crests travel like waves instead of standing still."""
     a = 2 * np.pi * np.asarray(u)
-    return 1.0 + amp * (0.6 * np.sin(3 * a + t) + 0.4 * np.sin(5 * a - 0.7 * t + 1.3))
+    return 1.0 + amp * (0.55 * np.sin(4 * a - t) + 0.3 * np.sin(7 * a - 1.5 * t + 1.3)
+                        + 0.15 * np.sin(11 * a - 2.2 * t + 2.1))
 
 
 def palette_table(count: int = LUT) -> np.ndarray:

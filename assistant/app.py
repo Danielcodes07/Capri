@@ -261,14 +261,6 @@ class Assistant(QObject):
         if not on:
             self.pulse.stop()
 
-    def _voice_glow(self, stage: str) -> None:
-        if stage == "listening":
-            self._glow("listening")
-        elif stage == "transcribing":
-            self._glow("thinking")
-        elif self.worker is None:
-            self.pulse.set_state("closing")
-
     def on_escape(self) -> None:
         if self.agent is not None and self.agent.is_running():
             self.agent.handle_escape()
@@ -489,8 +481,7 @@ class Assistant(QObject):
         from assistant.voice import VoiceController
 
         if getattr(self, "voice", None) is None:
-            self.voice = VoiceController(self.popup, str(self.settings.get("voice_language") or "en"),
-                                         on_stage=self._voice_glow, on_level=self.pulse.set_audio_level)
+            self.voice = VoiceController(self.popup, str(self.settings.get("voice_language") or "en"))
         self.voice.toggle()
 
     def pick_files(self) -> None:

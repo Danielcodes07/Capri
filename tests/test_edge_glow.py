@@ -3,7 +3,6 @@ import numpy as np
 import pytest
 
 from assistant import edge_pulse as ep
-from assistant.voice import speech_level
 
 
 def run(model, seconds, dt=1 / 60):
@@ -87,6 +86,17 @@ def test_waves_stay_within_their_amplitude():
     assert not np.allclose(ep.wave(u, 0.0, 0.3), ep.wave(u, 1.0, 0.3))  # they travel
 
 
+def test_wave_crests_roll_one_way_round_the_edge():
+    u = np.linspace(0, 0.25, 2000, endpoint=False)  # one swell
+    crests = [u[np.argmax(ep.wave(u, t, 0.3))] for t in (0.0, 0.4, 0.8)]
+    assert crests[0] < crests[1] < crests[2]  # the same way the colours turn
+
+
+def test_the_opening_hold_rolls_faster_than_thinking():
+    assert ep.LOOKS["opening"].flow > ep.LOOKS["thinking"].flow
+    assert ep.LOOKS["listening"].flow > ep.LOOKS["thinking"].flow
+
+
 def test_angles_count_counter_clockwise_from_three_oclock():
     assert ep.turns(1, 0) == pytest.approx(0.0)
     assert ep.turns(0, -1) == pytest.approx(0.25)  # screen y points down: up is a quarter turn
@@ -107,9 +117,3 @@ def test_bloom_never_paints_the_centre_and_glows_at_the_edge():
     h, w = alpha.shape
     assert alpha[h // 4: 3 * h // 4, w // 4: 3 * w // 4].max() == 0
     assert alpha[h // 2, 0] > 100 and alpha[0, w // 2] > 100
-
-
-def test_voice_level_is_zero_below_the_speech_threshold_and_full_at_four_times_it():
-    assert speech_level(0.01, 0.02) == 0.0
-    assert speech_level(0.08, 0.02) == 1.0
-    assert 0.0 < speech_level(0.04, 0.02) < 1.0
