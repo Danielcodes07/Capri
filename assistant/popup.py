@@ -20,7 +20,7 @@ INPUT_MAX_LINES = 5
 ANSWER_MIN_HEIGHT = 28
 COPY_FEEDBACK_MS = 1500
 FULL_CONTROL_HINTS = {
-    False: "Full control is off: Capri asks before every step. Click to let it act on its own",
+    False: "Full control is off: Capri asks before each thing it does on your computer. Click to let it act on its own",
     True: "Full control is on: Capri acts on its own, but still asks before sign-ins, passwords, payments, "
           "sending and deleting",
 }
@@ -35,7 +35,7 @@ class InputBox(QPlainTextEdit):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("input")
-        self.setPlaceholderText("Ask about your screen…")
+        self.setPlaceholderText("Ask, or tell Capri what to do…")
         self.setTabChangesFocus(True)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -93,7 +93,6 @@ class Popup(QWidget):
     files_dropped = Signal(list)
     image_pasted = Signal(QImage)
     clear_selection_requested = Signal()
-    agent_toggled = Signal(bool)
     full_control_toggled = Signal(bool)
     escape_pressed = Signal()
     closed = Signal()
@@ -104,7 +103,6 @@ class Popup(QWidget):
         self.translucent = translucent
         self.animate = animate
         self.anchor: tuple[int, int] | None = None
-        self.agent_mode = False
         self.agent_running = False
         self.answering = False     # an answer is being written: the send button stops it while the box is empty
         self.full_control = False
@@ -207,17 +205,14 @@ class Popup(QWidget):
         self.drag.dragged.connect(self._on_drag)
         self.drag.drag_finished.connect(lambda: self.position_saved.emit(self.anchor))
         self.drag.reset_requested.connect(self.reset_position)
-        self.agent_btn = IconButton("agent", "Agent mode: Capri does things on your computer for you", self.frame)
-        self.agent_btn.clicked.connect(self._toggle_agent)
         self.control_btn = ToggleSwitch("Full control", FULL_CONTROL_HINTS[False], self.frame)
         self.control_btn.clicked.connect(lambda checked: self.full_control_toggled.emit(checked))
-        self.control_btn.hide()
         self.refresh_btn = IconButton("refresh", "Take a new screenshot", self.frame)
         self.refresh_btn.clicked.connect(self.refresh_requested)
         self.close_btn = IconButton("close", "Close (Esc)", self.frame)
         self.close_btn.clicked.connect(self.closed)
         top.addWidget(self.drag, 1)
-        for button in (self.control_btn, self.agent_btn, self.refresh_btn, self.close_btn):
+        for button in (self.control_btn, self.refresh_btn, self.close_btn):
             top.addWidget(button)
         body.addLayout(top)
 
@@ -324,28 +319,15 @@ class Popup(QWidget):
         if button is not None and button.isVisible() and button.underMouse():
             self.hint.show_for(button, self.body.contentsMargins().left())
 
-    def _toggle_agent(self) -> None:
-        self.agent_mode = not self.agent_mode
-        self.agent_btn.set_active(self.agent_mode)
-        self.control_btn.setVisible(self.agent_mode)
-        self._update_placeholder()
-        self.agent_toggled.emit(self.agent_mode)
-
     def set_full_control(self, on: bool) -> None:
-        """Full control: the agent acts without asking, except for sign-ins, passwords, payments, sending and deleting."""
+        """Full control: Capri acts without asking, except for sign-ins, passwords, payments, sending and deleting."""
         self.full_control = on
         self.control_btn.set_on(on)
         self.control_btn.set_hint(FULL_CONTROL_HINTS[on])
         self._update_placeholder()
 
     def _update_placeholder(self) -> None:
-        if not self.agent_mode:
-            text = "Ask about your screen…"
-        elif self.full_control:
-            text = "Tell Capri what to do (full control: asks only for sensitive steps)…"
-        else:
-            text = "Tell Capri what to do (it asks before each step)…"
-        self.input.setPlaceholderText(text)
+        self.input.setPlaceholderText("Ask, or tell Capri what to do…")
 
     def _update_send(self) -> None:
         if self.agent_running:
@@ -384,7 +366,7 @@ class Popup(QWidget):
             self._update_send()
             return
         self.send_btn.icon = "stop"
-        self.send_btn.set_hint("Stop the agent (Esc)")
+        self.send_btn.set_hint("Stop (Esc)")
         self.send_btn.setVisible(True)
         self.send_btn.update()
 

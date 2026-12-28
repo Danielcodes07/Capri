@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QWidget
 
 from assistant import theme
 
-ICONS = ("plus", "send", "circle", "mic", "refresh", "close", "stop", "agent", "copy", "check")
+ICONS = ("plus", "send", "circle", "mic", "refresh", "close", "stop", "copy", "check")
 
 
 class IconButton(QAbstractButton):
@@ -138,11 +138,6 @@ class IconButton(QAbstractButton):
         elif self.icon == "check":
             p.drawPolyline([QPointF(c.x() - s * 0.8, c.y() + s * 0.05), QPointF(c.x() - s * 0.2, c.y() + s * 0.65),
                             QPointF(c.x() + s * 0.85, c.y() - s * 0.6)])
-        elif self.icon == "agent":
-            p.drawEllipse(QPointF(c.x(), c.y()), s * 0.9, s * 0.9)
-            p.drawLine(QPointF(c.x(), c.y() - s * 0.9), QPointF(c.x(), c.y() - s * 1.3))
-            p.setBrush(ink)
-            p.drawEllipse(QPointF(c.x(), c.y()), s * 0.28, s * 0.28)
 
 
 class ToggleSwitch(QAbstractButton):

@@ -177,3 +177,15 @@ def test_a_stopped_run_can_no_longer_change_the_pop_up():
     assert agent.popup.calls == []
     agent._progress(new, "step 2 of 2")
     assert "show_message" in agent.popup.calls
+
+
+def test_a_request_with_nothing_to_do_on_the_computer_is_answered_instead():
+    asked = []
+    agent = live_agent.LiveAgent.__new__(live_agent.LiveAgent)
+    agent.popup = FakePopup()
+    agent.highlight = type("H", (), {"hide": lambda _s: None})()
+    agent.assistant = type("A", (), {"answer": lambda _s, question: asked.append(question)})()
+    thread = AgentThread(FakeLive(), None, goal="what's the weather like in this picture")
+    agent.thread = thread
+    agent._finished(thread, {"status": "answer_instead"})
+    assert asked == ["what's the weather like in this picture"]

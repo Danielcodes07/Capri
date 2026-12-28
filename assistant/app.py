@@ -25,6 +25,7 @@ from assistant.workers import AnswerWorker, AskContext, ModelStarter, Prereader
 from core import settings as user_settings
 from core.errors import CapriError
 from core.logging_utils import setup_app_logging
+from core.route import route
 from core.screen import capture, changed_percent, is_wayland
 
 log = logging.getLogger("capri.assistant")
@@ -124,7 +125,6 @@ class Assistant(QObject):
         p.image_pasted.connect(lambda img: self.use_images([qimage_to_pil(img)], "Using: pasted image"))
         p.stop_requested.connect(self.stop_current)
         p.approve_requested.connect(lambda: self.agent is not None and self.agent.approve_current())
-        p.agent_toggled.connect(self._agent_mode_changed)
         p.full_control_toggled.connect(self.set_full_control)
         p.set_full_control(self.settings.get("agent_confirm") == "full_control")
         p.position_saved.connect(lambda anchor: user_settings.save({"popup_position": list(anchor) if anchor else None}))
@@ -230,6 +230,8 @@ class Assistant(QObject):
         self.popup.open()
         if self.settings.get("edge_pulse", True) and self.popup.animate:
             self.pulse.play()
+        if self.agent is None:
+            QTimer.singleShot(0, self._ensure_agent)
 
     def close_popup(self) -> None:
         self._stop_answer()
@@ -286,8 +288,8 @@ class Assistant(QObject):
         self._preread()
 
     def _preread(self) -> None:
-        """Start reading what the next question is about while the user types (not in agent mode)."""
-        if self.context is not None and not self.popup.agent_mode and not self.model_error:
+        """Start reading what the next question is about while the user types."""
+        if self.context is not None and not self.model_error:
             self.prereader.start(self.context)
 
     def recapture_then(self, after, preread: bool = False) -> None:
@@ -312,10 +314,21 @@ class Assistant(QObject):
     def refresh(self) -> None:
         self.recapture_then(lambda: None, preread=True)
 
-    def on_send(self, question: str) -> None:
-        if self.popup.agent_mode:
-            self.run_agent(question)
+    def on_send(self, text: str) -> None:
+        """One box for everything: answer from the screen or file, act on the computer, or say why not."""
+        attached = self.context is not None and self.context.kind != "screen"
+        can_plan = getattr(self.models, "planner", None) is not None
+        decision = route(text, attached=attached, can_plan=can_plan)
+        if decision.kind == "limit":
+            self.popup.clear_input()
+            self.popup.show_message(decision.assessment.text())
             return
+        if decision.kind in ("act", "plan"):
+            self.run_agent(text, decision.assessment)
+            return
+        self.answer(text)
+
+    def answer(self, question: str) -> None:
         if self.model_error:
             self.popup.show_message(self.model_error)
             return
@@ -404,11 +417,12 @@ class Assistant(QObject):
             return
         self.use_images(loaded.images, loaded.label, loaded.note, text=loaded.text, thumbnail=loaded.thumbnail)
 
-    def _agent_mode_changed(self, on: bool) -> None:
+    def _ensure_agent(self):
         from assistant.live_agent import LiveAgent
 
-        if on and self.agent is None:
-            self.agent = LiveAgent(self)  # starts reading the app list now, so the first "open …" is quick
+        if self.agent is None:
+            self.agent = LiveAgent(self)  # starts reading the app list, so the first "open …" is quick
+        return self.agent
 
     def set_full_control(self, on: bool) -> None:
         self.settings = user_settings.save({"agent_confirm": "full_control" if on else "every_step"})
@@ -417,15 +431,13 @@ class Assistant(QObject):
         if action is not None and action.isChecked() != on:
             action.setChecked(on)
 
-    def run_agent(self, goal: str) -> None:
-        from assistant.live_agent import LiveAgent
-
-        if self.agent is None:
-            self.agent = LiveAgent(self)
+    def run_agent(self, goal: str, assessment=None) -> None:
+        agent = self._ensure_agent()
         self._stop_answer()
-        if self.prereader.cancel():
+        looks = assessment is None or not assessment.supported or any(s.kind == "click" for s in assessment.steps)
+        if looks and self.prereader.cancel():
             self.models.restart_vision()  # don't make the agent's first look wait for a screenshot read it won't use
-        self.agent.start(goal)
+        agent.start(goal, assessment)
 
     def quit(self) -> None:
         if self.agent is not None:

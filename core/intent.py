@@ -1,4 +1,4 @@
-"""Read an agent-mode request: turn it into steps Capri can run, or say why not and suggest something doable.
+"""Read a request to do something: turn it into steps Capri can run, or say why not and suggest something doable.
 
 Each step uses the quickest sure route: apps, folders, websites and searches open through the operating system;
 windows are handled through the window list; only things that must be found on screen go to VisionPsy2.
@@ -17,8 +17,11 @@ from core.safety import sensitive_reason
 
 MAX_PLAN_STEPS = 6
 MAX_SCROLLS = 10
-CAPABILITY = ("In agent mode I can open apps, folders and websites, search the web, click things on screen, press "
-              "Enter and common shortcuts, scroll, and switch, minimise, maximise or close windows.")
+CAPABILITY = ("I can answer questions about your screen or a file, open apps, folders and websites, search the web, "
+              "click things on screen, press Enter and common shortcuts, scroll, and switch, minimise, maximise or "
+              "close windows.")
+QUESTION_MESSAGE = "That sounds like a question."
+NO_TYPING_MESSAGE = "I can't type text."
 EXAMPLES = ("Try `open Word`, `go to youtube.com`, `search YouTube for cats`, `click Submit`, `press enter` "
             "or `close Notepad`.")
 
@@ -298,7 +301,7 @@ def _is_field(place: str) -> bool:
 
 
 def _no_typing() -> Limit:
-    return Limit("I can't type text.", "I can click the box for you, for example `click the search box`; then type it "
+    return Limit(NO_TYPING_MESSAGE, "I can click the box for you, for example `click the search box`; then type it "
                                        "yourself. To search the web, say `search the web for …`.",
                  after_part="Then type it yourself.")
 
@@ -516,14 +519,14 @@ def _with_request_sensitivity(goal: str, steps: list[Step]) -> list[Step]:
 def _question(cleaned: str) -> Assessment | None:
     how = HOW_DO_I.match(cleaned)
     if how or (QUESTION_START.search(cleaned) and not COMMAND_START.match(cleaned)):
-        hint = "Turn off agent mode (the agent button at the top) and ask me there."
+        hint = "I'll answer it from what's on your screen."
         if how:
             try:
                 if parse_step(how.group(1)) is not None:
                     hint += f" Or say `{how.group(1).strip(' ?')}` and I'll do it."
             except Limit:
                 pass
-        return Assessment(False, message="That sounds like a question.", suggestion=hint)
+        return Assessment(False, message=QUESTION_MESSAGE, suggestion=hint)
     return None
 
 

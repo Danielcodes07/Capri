@@ -1,6 +1,6 @@
 # Capri
 
-A screen assistant and computer-use agent that runs entirely on your own computer. Press a hotkey and ask about anything on your screen, or give it a goal and let it do it for you. VisionPsy2 does all the screen reading, offline.
+A screen assistant that runs entirely on your own computer. Press a hotkey, then ask about anything on your screen or tell it what to do, in the same box. VisionPsy2 does all the screen reading, offline.
 
 Benchmark results: [RESULTS.md](RESULTS.md)
 
@@ -49,9 +49,14 @@ On Windows, Capri starts without a terminal window and opens its pop-up straight
 
 On macOS or Linux, if double-clicking does nothing, run `chmod +x start.command start.sh` once.
 
-## Using the assistant
+## Using Capri
 
-**Ask about your screen.** Press **Ctrl+Shift+Space**. Type your question and press **Enter**. Capri starts reading the screen as soon as the pop-up opens, so the answer usually starts right away. The text box grows as you type. While an answer is coming in, press **Esc** or the stop button to stop it, then ask something else straight away. Press **Esc**, the **✕**, or the hotkey again to close the pop-up.
+Press **Ctrl+Shift+Space** and type into the one box: ask a question, or say what you want done, in everyday words. Press **Enter** to send. Capri works out which it is:
+
+- **Questions and requests for words** ("what does this error mean?", "summarise this page", "write a reply to this email") are answered from your screen, or from the file you attached.
+- **Things to do on the computer** ("open Word", "click Downloads") are carried out.
+
+Capri starts reading the screen as soon as the pop-up opens, so answers usually start right away. The text box grows as you type. Press **Esc** or the stop button to stop an answer or an action, then send something else straight away. Press **Esc**, the **✕**, or the hotkey again to close the pop-up.
 
 **Circle to search.** Click the circle button and draw around part of the screen to ask about just that area. Click the ✕ on the "Using:" label to go back to the full screen.
 
@@ -59,7 +64,7 @@ On macOS or Linux, if double-clicking does nothing, run `chmod +x start.command 
 
 **Images and PDFs.** Click **+**, drag a file onto the pop-up, or paste an image with Ctrl+V. For a PDF with selectable text, Capri reads the text of its first pages (up to about 12,000 characters); for a scanned PDF it reads the first 3 pages as images. The label shows which pages are included.
 
-**Agent mode.** Click the agent button at the top right of the pop-up and say what you want done in everyday words. Capri picks the quickest sure way: apps, folders and websites open directly, and only things that must be found on screen are looked for by VisionPsy2.
+**Doing things.** Capri picks the quickest sure way: apps, folders and websites open directly, and only things that must be found on screen are looked for by VisionPsy2.
 
 | You can say | What happens |
 |---|---|
@@ -72,14 +77,14 @@ On macOS or Linux, if double-clicking does nothing, run `chmod +x start.command 
 | `close Notepad`, `minimise Chrome`, `switch to Excel`, `show the desktop` | Acts on that window |
 
 - Steps can be chained, up to 6: `open File Explorer, then click Downloads`. Capri merges steps where it can, for example opening a site and searching it.
-- Requests the rules can't read ("check my email") are split into steps by the planner model, then checked by the same rules.
+- Requests the rules can't read ("check my email") are split into steps by the planner model, then checked by the same rules. If there's nothing to do on the computer, Capri answers instead.
 - It doesn't type text, drag, shut down the computer, or press keys that close, lock or delete things (Alt+F4, Delete, Esc). If you ask, it says so and suggests something it can do, such as clicking the box so you can type in it.
-- **Ask every step** (default): Capri describes each action, outlines the element when it has one, and waits: **Enter** approves, **Esc** cancels. No answer within 30 seconds cancels it.
-- **Full control:** turn on the **Full control** switch next to the agent button (or use the tray menu). Capri then acts without asking, **except** for sign-ins, passwords, payments, sending or posting, and deleting or installing, which always ask.
+- **Asking first** (default): before each action, Capri describes it, outlines the element when it has one, and waits: **Enter** approves, **Esc** cancels. No answer within 30 seconds cancels it.
+- **Full control:** turn on the **Full control** switch at the top of the pop-up (or use the tray menu). Capri then acts without asking, **except** for sign-ins, passwords, payments, sending or posting, and deleting or installing, which always ask.
 - It stops instead of guessing when the target is missing, appears more than once, or an action can't be confirmed.
 - **Emergency stop:** Esc, the stop button, **Ctrl+Alt+Esc**, or move the mouse into a screen corner. The text box is ready for a new request at once.
 
-Agent-mode screenshots stay on your computer in `runs/live/`. Delete them with `python scripts/clear_live.py`.
+Screenshots taken while Capri acts stay on your computer in `runs/live/`. Delete them with `python scripts/clear_live.py`.
 
 ## Settings
 
@@ -88,12 +93,12 @@ Settings live in `config/settings.json`. Some can also be changed from the tray 
 | Setting | Default | Meaning |
 |---|---|---|
 | `hotkey` | `<ctrl>+<shift>+<space>` | Opens the pop-up (also in the tray menu: *Change hotkey…*) |
-| `stop_hotkey` | `<ctrl>+<alt>+<esc>` | Emergency stop for agent mode |
+| `stop_hotkey` | `<ctrl>+<alt>+<esc>` | Stops whatever Capri is doing |
 | `edge_pulse` | `true` | Glow around the screen edges when the pop-up opens |
 | `liquid_glass` | `true` | Pop-up background bends the screen behind it like water; `false` uses a plain dark panel |
 | `voice_language` | `en` | The language you speak to the mic in, as a two-letter code (`fr`, `es`, …), or `auto` to detect it each time |
 | `agent_confirm` | `every_step` | `every_step`, or `full_control` (sign-ins, passwords, payments, sending and deleting always ask) |
-| `agent_save_screenshots` | `true` | Keep agent-mode screenshots in `runs/live/` |
+| `agent_save_screenshots` | `true` | Keep the screenshots taken while Capri acts, in `runs/live/` |
 | `send_full_screen_with_selection` | `true` | Send the full screen along with a circled area |
 
 Drag the pop-up by its top bar. Double-click the bar to put it back at the bottom centre.

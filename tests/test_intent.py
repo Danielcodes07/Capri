@@ -1,4 +1,4 @@
-"""Agent mode reads a request before acting: everyday phrasing becomes the quickest sure steps, and anything it
+"""Capri reads a request before acting: everyday phrasing becomes the quickest sure steps, and anything it
 won't do is named with something to try instead."""
 import pytest
 

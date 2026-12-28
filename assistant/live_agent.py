@@ -1,6 +1,6 @@
-"""Live agent mode: Capri acts on the user's own screen, behind safety rules.
+"""The agent: Capri acts on the user's own screen, behind safety rules.
 
-- Started only from the pop-up's Agent toggle; a normal question never acts.
+- Started when a message asks for an action (core/route.py); a question is answered and never acts.
 - Ask every step (default): each action is described (and highlighted on screen when it has a place) and waits for
   Enter (approve) or Esc (cancel). Full control: acts without asking, except sign-ins, passwords, payments,
   sending, deleting and installing, which always ask.
@@ -28,7 +28,7 @@ from assistant import theme
 from core import config
 from core.actions import RealExecutor
 from core.errors import CapriError, Code
-from core.intent import CAPABILITY, EXAMPLES, Step, assess, assess_steps
+from core.intent import Assessment, Step, assess, assess_steps
 from core.launcher import Launcher
 from core.logging_utils import RunLogger
 from core.marks import Box
@@ -135,7 +135,7 @@ class AgentThread(QThread):
         if steps is None:
             steps, reply = live.plan(self.goal)
             if steps is None:
-                return {"status": "unsupported", "text": reply}
+                return {"status": "unsupported", "text": reply} if reply else {"status": "answer_instead"}
             live.bridge.progress.emit(self, plan_heading(steps, live.full_control()) + "\n\nWorking…")
         desk = Desk(launcher=live.launcher, windows=live.windows, executor=executor,
                     capture_screen=self.capture, approve=self.approve,
@@ -209,10 +209,10 @@ class LiveAgent:
     def full_control(self) -> bool:
         return self.assistant.settings.get("agent_confirm") == "full_control"
 
-    def start(self, goal: str) -> None:
+    def start(self, goal: str, assessment: Assessment | None = None) -> None:
         if self.is_running():
             return
-        assessment = assess(goal)
+        assessment = assessment or assess(goal)
         self.popup.clear_input()
         can_plan = assessment.needs_model and getattr(self.assistant.models, "planner", None) is not None
         if not assessment.supported and not can_plan:
@@ -231,12 +231,13 @@ class LiveAgent:
         self.thread.start()
 
     def plan(self, goal: str) -> tuple[list[Step] | None, str]:
-        """Ask the planner model to split a request the rules couldn't read; check its steps with the rules."""
+        """Ask the planner model to split a request the rules couldn't read; check its steps with the rules.
+        (None, "") means it isn't something to do on the computer, so Capri answers it instead."""
         models = self.assistant.models
         planner = LlmPlanner(ensure_server=models.ensure_planner)
         commands = planner.plan_steps(goal)
         if not commands:
-            return None, f"**I couldn't work out steps for that.** {CAPABILITY}\n\n{EXAMPLES}"
+            return None, ""  # no steps: answer it from the screen instead
         assessment = assess_steps(goal, commands, from_model=True)
         if not assessment.supported:
             return None, assessment.text()
@@ -364,8 +365,13 @@ class LiveAgent:
             self.popup.show_message(text)
 
     def _finished(self, thread: AgentThread, outcome: dict) -> None:
-        if self._current(thread):
-            self._reset_ui(outcome_message(outcome))
+        if not self._current(thread):
+            return
+        if outcome.get("status") == "answer_instead":
+            self._reset_ui("")
+            self.assistant.answer(thread.goal)
+            return
+        self._reset_ui(outcome_message(outcome))
 
     def _reset_ui(self, message: str) -> None:
         self.awaiting = False
