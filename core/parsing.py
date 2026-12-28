@@ -32,6 +32,22 @@ def parse_yes_no(text: str) -> bool | None:
     return None if match is None else match.group(1).lower() == "yes"
 
 
+_NUMBER_LIST = re.compile(r"^\s*(\d{1,2}(?:[\s,]+\d{1,2})*)\s*\.?\s*$")
+
+
+def parse_number_list(text: str, count: int) -> list[int] | None:
+    """'none' -> [], '1 4 7' -> [1, 4, 7]. Refuses numbers outside 1..count."""
+    if text.strip().strip(".").lower() == "none":
+        return []
+    match = _NUMBER_LIST.match(text)
+    if match is None:
+        return None
+    numbers = [int(n) for n in re.split(r"[\s,]+", match.group(1))]
+    if any(n < 1 or n > count for n in numbers):
+        return None
+    return sorted(set(numbers))
+
+
 def parse_pick(text: str) -> Pick | None:
     click = _CLICK.match(text)
     if click:

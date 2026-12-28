@@ -1,7 +1,9 @@
 """VisionPsy2 decisions about the screen: which element, found or not, ambiguous or not.
 
 OpenCV only proposes boxes. Every judgement below is a question to VisionPsy2:
-  1. Label scan   for each numbered box, a zoomed crop: "does it show '<label>'?"
+  1. Label scan   for each numbered box, a zoomed crop: "does it show '<label>'?" With many boxes (desktop icons,
+                  busy pages) a numbered grid of crops first narrows them down; if the scan then finds fewer
+                  matches than the full count (3), every box is checked one by one after all.
   2. Row check    for each label match, its row: "does this row show <context>?"
   3. Full count   the whole screenshot: "how many rows show <context>?"
   4. Verify       the chosen box, zoomed again: "does it show '<label>'?"
@@ -20,9 +22,9 @@ from PIL import Image
 
 from core import marks as marks_mod
 from core.logging_utils import RunLogger
-from core.parsing import Pick, parse_number, parse_yes_no
+from core.parsing import Pick, parse_number, parse_number_list, parse_yes_no
 from core.planner import Target
-from core.vision_client import GRAMMAR_NUMBER, GRAMMAR_YES_NO, VisionClient
+from core.vision_client import GRAMMAR_NUMBER, GRAMMAR_NUMBER_LIST, GRAMMAR_YES_NO, VisionClient
 
 T = TypeVar("T")
 LABEL_CROP_PAD = 4
@@ -30,6 +32,9 @@ LABEL_CROP_ZOOM = 160
 VERIFY_CROP_PAD = 6
 VERIFY_CROP_ZOOM = 240
 TILE_GRID = 3
+SHEET_SIZE = 12               # boxes per grid question
+MIN_OUTLINED_FOR_SHEET = 24   # outlined buttons are quick to check one by one; the grid only pays on busy pages
+MIN_ITEMS_FOR_SHEET = 4       # borderless items (desktop icons) are slow to check one by one
 StopReason = Literal["not_found", "ambiguous", "unreadable", "disagreement", "invalid_answer"]
 
 
@@ -71,6 +76,8 @@ class Perceiver:
         self.client = client
         self.log = logger
         self.calls = 0
+        self.use_sheets = True
+        self.shortlisted = False
 
     def ask(self, purpose: str, images: list[Image.Image], prompt: str, strict_prompt: str,
             parser: Callable[[str], T | None], step: int, max_tokens: int = 16, grammar: str | None = None) -> T | None:
@@ -78,7 +85,8 @@ class Perceiver:
         self.calls += 1
         parsed = parser(answer.text)
         self.log.event("vision", step=step, purpose=purpose, prompt=prompt, raw_answer=answer.text,
-                       parsed=_jsonable(parsed), seconds=answer.seconds, prompt_tokens=answer.prompt_tokens)
+                       parsed=_jsonable(parsed), seconds=answer.seconds, prompt_tokens=answer.prompt_tokens,
+                       remembered=answer.remembered)
         if parsed is not None:
             return parsed
         retry = self.client.ask(images, strict_prompt, max_tokens=max_tokens, grammar=grammar)
@@ -123,19 +131,16 @@ class Perceiver:
         marked = marks_mod.draw_marks(image, numbered)
         self.log.image(f"step_{step:02d}_marked.png", marked)
         self.log.event("marks", step=step, count=len(numbered), boxes={m.id: m.box.as_tuple() for m in numbered})
-        candidates = [target, *alternatives]
-        decision = self._scan(image, numbered, target, step)
-        for alternative in alternatives:
-            if not (decision.reason == "not_found" and not decision.label_matches):
-                break
-            self.log.event("try_alternative_label", step=step, label=alternative.label, context=alternative.context)
-            candidate = self._scan(image, numbered, alternative, step)
-            if candidate.label_matches or candidate.reason == "invalid_answer":
-                decision, target = candidate, alternative
-        if decision.reason == "not_found" and not decision.label_matches:
-            decision, target = self._tiled_scan(image, numbered, candidates, step)
-        if decision.reason != "invalid_answer":
-            decision = self._cross_check(image, decision, target, step)
+        self.use_sheets, self.shortlisted = True, False
+        first = target
+        decision, target = self._find(image, numbered, first, alternatives, step)
+        found = len(decision.context_matches if target.context else decision.label_matches)
+        if (decision.reason == "disagreement" and self.shortlisted and decision.full_count is not None
+                and found < decision.full_count):
+            # The grid may have missed it: check every box one by one, as without the grid.
+            self.log.event("rescan_without_sheets", step=step, found=found, full_count=decision.full_count)
+            self.use_sheets = False
+            decision, target = self._find(image, numbered, first, alternatives, step)
         if decision.decision == "found" and decision.box is not None:
             verified = self.says_label(image, decision.box, target.label, step, "verify", VERIFY_CROP_ZOOM, VERIFY_CROP_PAD)
             decision.verified = verified is True
@@ -149,9 +154,55 @@ class Perceiver:
         self.log.event("decision", step=step, **decision.report())
         return decision
 
-    def _scan(self, image: Image.Image, numbered: list[marks_mod.Mark], target: Target, step: int) -> Decision:
+    def _find(self, image: Image.Image, numbered: list[marks_mod.Mark], target: Target,
+              alternatives: Sequence[Target], step: int) -> tuple[Decision, Target]:
+        candidates = [target, *alternatives]
+        decision = self._scan(image, numbered, target, step)
+        for alternative in alternatives:
+            if not (decision.reason == "not_found" and not decision.label_matches):
+                break
+            self.log.event("try_alternative_label", step=step, label=alternative.label, context=alternative.context)
+            candidate = self._scan(image, numbered, alternative, step)
+            if candidate.label_matches or candidate.reason == "invalid_answer":
+                decision, target = candidate, alternative
+        if decision.reason == "not_found" and not decision.label_matches:
+            decision, target = self._tiled_scan(image, numbered, candidates, step)
+        if decision.reason != "invalid_answer":
+            decision = self._cross_check(image, decision, target, step)
+        return decision, target
+
+    def _shortlist(self, image: Image.Image, numbered: list[marks_mod.Mark], label: str, step: int) -> list[marks_mod.Mark] | None:
+        """Boxes worth a single check: one grid question per SHEET_SIZE boxes. None if an answer was unreadable."""
+        kept: list[marks_mod.Mark] = []
+        for start in range(0, len(numbered), SHEET_SIZE):
+            group = numbered[start:start + SHEET_SIZE]
+            pieces = [marks_mod.crop(image, m.box, pad=LABEL_CROP_PAD, zoom_to=LABEL_CROP_ZOOM) for m in group]
+            sheet = marks_mod.contact_sheet(pieces)
+            self.log.crop_image(f"sheet{start // SHEET_SIZE + 1}", sheet)
+            picked = self.ask(
+                f"shortlist_{start // SHEET_SIZE + 1}", [sheet],
+                f"Each numbered cell shows one screen element. Which cells show the text '{label}'? "
+                "Answer with the cell numbers separated by spaces, or none.",
+                f"List the numbers of the cells whose text is '{label}', separated by spaces. If no cell shows it, "
+                "reply none.",
+                lambda text, n=len(group): parse_number_list(text, n), step, max_tokens=24, grammar=GRAMMAR_NUMBER_LIST,
+            )
+            if picked is None:
+                return None
+            kept.extend(group[i - 1] for i in picked)
+        self.log.event("shortlist", step=step, label=label, boxes=len(numbered), kept=[m.id for m in kept])
+        return kept
+
+    def _scan(self, image: Image.Image, numbered: list[marks_mod.Mark], target: Target, step: int,
+              sheet_from: int | None = None) -> Decision:
         label_matches: list[int] = []
-        for mark in numbered:
+        to_check = numbered
+        if self.use_sheets and len(numbered) >= (MIN_OUTLINED_FOR_SHEET if sheet_from is None else sheet_from):
+            shortlisted = self._shortlist(image, numbered, target.label, step)
+            if shortlisted is not None:
+                to_check = shortlisted
+                self.shortlisted = True
+        for mark in to_check:
             answer = self.says_label(image, mark.box, target.label, step, f"label_m{mark.id}", LABEL_CROP_ZOOM, LABEL_CROP_PAD)
             if answer is None:
                 return Decision("stop", reason="invalid_answer", marks=numbered)
@@ -183,7 +234,13 @@ class Perceiver:
         labels = list(dict.fromkeys(t.label for t in targets))
         named = " or ".join(f"'{label}'" for label in labels)
         hits: list[marks_mod.Box] = []
+        items_in: dict[marks_mod.Box, list[marks_mod.Box]] = {}
+        skipped: list[int] = []
         for index, tile in enumerate(marks_mod.tiles(image.width, image.height, grid=TILE_GRID)):
+            items_in[tile] = marks_mod.propose_items(image, tile)
+            if not items_in[tile]:
+                skipped.append(index)  # plain background: nothing that could be an item
+                continue
             piece = marks_mod.crop(image, tile)
             self.log.crop_image(f"tile{index}", piece)
             answer = self.ask(
@@ -196,10 +253,11 @@ class Perceiver:
                 return Decision("stop", reason="invalid_answer", marks=outlined, used_tiling=True), primary
             if answer:
                 hits.append(tile)
-        self.log.event("tiling", step=step, labels=labels, tiles_with_label=[t.as_tuple() for t in hits])
+        self.log.event("tiling", step=step, labels=labels, tiles_with_label=[t.as_tuple() for t in hits],
+                       tiles_skipped_empty=skipped)
         if not hits:
             return Decision("stop", reason="not_found", marks=outlined, used_tiling=True), primary
-        boxes = marks_mod.merge_items([b for tile in hits for b in marks_mod.propose_items(image, tile)])
+        boxes = marks_mod.merge_items([b for tile in hits for b in items_in[tile]])
         first_id = len(outlined) + 1
         items = [marks_mod.Mark(id=first_id + i, box=box) for i, box in enumerate(boxes)]
         self.log.image(f"step_{step:02d}_tiled_marks.png", marks_mod.draw_marks(image, items))
@@ -210,7 +268,7 @@ class Perceiver:
             if decision is not None:
                 self.log.event("try_alternative_label", step=step, label=target.label, context=target.context,
                                source="tiling")
-            scan = self._scan(image, items, target, step)
+            scan = self._scan(image, items, target, step, sheet_from=MIN_ITEMS_FOR_SHEET)
             if decision is None or scan.label_matches or scan.reason == "invalid_answer":
                 decision, used = scan, target
             if scan.label_matches or scan.reason == "invalid_answer":

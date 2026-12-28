@@ -158,6 +158,8 @@ class ManagedServer:
             "--seed", str(config.SEED),
             "--no-webui",
             "-np", "1",
+            "--prio", str(config.SERVER_PRIORITY),
+            "--cache-ram", str(config.PROMPT_CACHE_MIB),
         ]
         if self.spec.mmproj is not None:
             command += ["--mmproj", str(self.spec.mmproj)]

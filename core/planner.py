@@ -1,17 +1,15 @@
 """Text-only planner. It never receives pixels and can never override a STOP.
 
 Two implementations share one interface:
-  LlmPlanner        a small local text model on llama-server (JSON schema output)
-  RuleBasedPlanner  deterministic fallback for short tasks, always available
-
-The planner may only choose among the elements VisionPsy2 already chose; any
-other target is rejected by `validate_action`.
+  RuleBasedPlanner  reads the goal with rules and decides each step from VisionPsy2's report
+  LlmPlanner        the same, plus a small local text model for goals the rules can't read
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -22,7 +20,6 @@ from core import config
 log = logging.getLogger("capri.planner")
 
 ActionName = Literal["click", "double_click", "right_click", "type", "key", "scroll", "done", "stop"]
-ACTIONS: tuple[str, ...] = ("click", "double_click", "right_click", "type", "key", "scroll", "done", "stop")
 MAX_LABEL_CANDIDATES = 3
 
 # Everyday phrasing around the on-screen label ("Can you click on the Word desktop icon for me?").
@@ -192,28 +189,22 @@ def parse_goal_rules(goal: str) -> Target:
     return candidates[0] if candidates else Target(label="", context="")
 
 
-def validate_action(raw: object, state: PlannerState) -> PlannedAction | None:
-    if not isinstance(raw, dict) or set(raw) - {"action", "target", "text", "reason"}:
-        return None
-    action = raw.get("action")
-    if action not in ACTIONS:
-        return None
-    target = raw.get("target")
-    if target is not None and not isinstance(target, int):
-        return None
-    chosen = state.vision.get("chosen_mark")
-    if action in ("click", "double_click", "right_click"):
-        if state.vision.get("decision") != "found" or target != chosen:
-            return None
-    if state.vision.get("decision") == "after_action":
-        # VisionPsy2 already judged the effect; the plan must agree with it.
-        if action != ("done" if state.vision.get("effect_confirmed") is True else "stop"):
-            return None
-    text = raw.get("text") or ""
-    reason = raw.get("reason") or ""
-    if not isinstance(text, str) or not isinstance(reason, str):
-        return None
-    return PlannedAction(action=action, target=target, text=text[:200], reason=reason[:300])
+DESCRIPTIVE_WORDS = {"i", "my", "me", "that", "which", "who", "where", "thing", "something", "for", "use", "used",
+                     "using", "whatever"}
+MAX_CONFIDENT_LABEL_WORDS = 3
+
+
+def rules_can_read(candidates: list[Target]) -> bool:
+    """True when the rules found a plain label; descriptions ("the program I use for budgets") need the model."""
+    if not candidates:
+        return False
+    if candidates[0].context:
+        return True  # task-style goal: "Approve invoice INV-7 for Acme"
+    for target in candidates:
+        words = target.label.lower().split()
+        if len(words) > MAX_CONFIDENT_LABEL_WORDS or DESCRIPTIVE_WORDS.intersection(words):
+            return False
+    return True
 
 
 class RuleBasedPlanner:
@@ -241,25 +232,8 @@ class RuleBasedPlanner:
 
 
 SYSTEM_PROMPT = (
-    "You are the planner of a computer-use agent. You never see the screen. "
-    "A vision model reports what is on screen. Decide the next action as JSON. Rules: "
-    "if the vision report says decision=stop, answer action=stop. "
-    "Only click the element number given as chosen_mark, and only if verified is true. "
-    "After an action (decision=after_action): if effect_confirmed is true the task is finished, answer action=done "
-    "(not stop); if effect_confirmed is false answer action=stop. Never repeat an action."
+    "You read a computer task and name the element on screen to click. You never see the screen. Answer as JSON."
 )
-
-ACTION_SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["action", "target", "text", "reason"],
-    "properties": {
-        "action": {"type": "string", "enum": list(ACTIONS)},
-        "target": {"type": ["integer", "null"]},
-        "text": {"type": "string"},
-        "reason": {"type": "string"},
-    },
-}
 
 GOAL_SCHEMA = {
     "type": "object",
@@ -276,13 +250,20 @@ MAX_SCREEN_NAME_WORDS = 4
 
 
 class LlmPlanner:
+    """Rules first; the text model is started and asked only when the rules can't read the goal.
+
+    Each step's action comes from the rules: VisionPsy2's report fully decides it.
+    """
     name = "llm"
 
-    def __init__(self, base_url: str | None = None, timeout: float = config.PLANNER_REQUEST_TIMEOUT_S):
+    def __init__(self, base_url: str | None = None, timeout: float = config.PLANNER_REQUEST_TIMEOUT_S,
+                 ensure_server: Callable[[], bool] = lambda: True):
         self.base_url = base_url or f"http://{config.HOST}:{config.PLANNER_PORT}"
         self.timeout = timeout
+        self.ensure_server = ensure_server
         self.fallback = RuleBasedPlanner()
         self.fallbacks_used: list[str] = []
+        self.model_used = False
 
     def _complete(self, user: str, schema: dict) -> object:
         response = requests.post(
@@ -329,6 +310,12 @@ class LlmPlanner:
     def goal_candidates(self, goal: str) -> list[Target]:
         """Rules first, then the model's label, then its guess at the on-screen name; each tried only if earlier ones fail."""
         candidates = goal_candidates_rules(goal)
+        if rules_can_read(candidates):
+            return candidates
+        if not self.ensure_server():
+            self.fallbacks_used.append("planner_unavailable")
+            return candidates
+        self.model_used = True
         raw = self._parse_raw(goal)
         model = self._target_from(raw, goal)
         label = _as_label(_strip_phrases(PLACE_PHRASE.sub("", model.label), ITEM_WORDS, at_start=False))
@@ -354,18 +341,7 @@ class LlmPlanner:
         return candidates
 
     def next_action(self, state: PlannerState) -> PlannedAction:
-        user = json.dumps({"goal": state.goal, "history": state.history, "vision_report": state.vision})
-        for _attempt in range(2):
-            try:
-                planned = validate_action(self._complete(user, ACTION_SCHEMA), state)
-            except (requests.RequestException, ValueError, KeyError, TypeError) as error:
-                log.warning("planner call failed: %s", error)
-                planned = None
-            if planned is not None:
-                return PlannedAction(planned.action, planned.target, planned.text, planned.reason, source="llm")
-        self.fallbacks_used.append("next_action")
-        fallback = self.fallback.next_action(state)
-        return PlannedAction(fallback.action, fallback.target, fallback.text, fallback.reason, source="rules_fallback")
+        return self.fallback.next_action(state)
 
 
 def enforce_stop(vision: dict, planned: PlannedAction) -> PlannedAction:

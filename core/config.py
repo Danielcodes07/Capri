@@ -30,9 +30,12 @@ AGENT_MAX_STEPS = 8
 AGENT_RUN_TIMEOUT_S = float(os.environ.get("CAPRI_RUN_TIMEOUT", "900"))
 
 MAX_MODEL_IMAGE_SIDE = 1600
+SERVER_PRIORITY = 1      # llama-server --prio: 1 = above normal, so other busy apps slow it down less
+PROMPT_CACHE_MIB = 2048  # cap on remembered prompts (pre-read screenshots); the default is 8 GB
 
 
 def cpu_threads() -> int:
+    """All logical cores but one (capped at 8): measured fastest on a 4-core / 8-thread laptop."""
     count = os.cpu_count() or 4
     return max(1, min(8, count - 1 if count > 2 else count))
 

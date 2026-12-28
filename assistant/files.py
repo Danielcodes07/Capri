@@ -1,7 +1,7 @@
-"""Turn dropped, picked or pasted files into images for VisionPsy2.
+"""Turn dropped, picked or pasted files into what VisionPsy2 reads.
 
-Images go straight through (downscaled if huge). PDFs are rendered page by page
-with pypdfium2, capped per question with a visible "pages 1 to N of M" note.
+Images go straight through (downscaled if huge). A PDF with a text layer is sent as its text, which is much
+faster to read; a scanned PDF is rendered page by page. Either way the label says which pages are included.
 .docx is converted with LibreOffice when it is installed.
 """
 from __future__ import annotations
@@ -19,6 +19,10 @@ MAX_PAGES_PER_QUESTION = 3
 MAX_IMAGES = 4
 MAX_SIDE = 2400
 PDF_RENDER_SCALE = 2.0
+THUMBNAIL_SCALE = 0.5
+MAX_TEXT_PAGES = 30
+MAX_TEXT_CHARS = 12000       # about 3,000 tokens
+MIN_TEXT_CHARS_PER_PAGE = 200  # fewer than this on average: a scan or mostly pictures, so send page images
 
 
 class FileError(Exception):
@@ -30,6 +34,8 @@ class Loaded:
     images: list[Image.Image]
     label: str
     note: str
+    text: str = ""
+    thumbnail: Image.Image | None = None
 
 
 def _open_image(path: Path) -> Image.Image:
@@ -45,7 +51,7 @@ def _open_image(path: Path) -> Image.Image:
     return image
 
 
-def _render_pdf(path: Path) -> tuple[list[Image.Image], int]:
+def _open_pdf(path: Path):
     import pypdfium2 as pdfium
 
     try:
@@ -54,12 +60,62 @@ def _render_pdf(path: Path) -> tuple[list[Image.Image], int]:
         if "password" in str(error).lower():
             raise FileError(f"{path.name} is password-protected. Remove the password and try again.") from error
         raise FileError(f"{path.name} could not be read as a PDF (it may be corrupt).") from error
-    total = len(document)
-    if total == 0:
+    if len(document) == 0:
+        document.close()
         raise FileError(f"{path.name} has no pages.")
-    pages = [document[i].render(scale=PDF_RENDER_SCALE).to_pil().convert("RGB") for i in range(min(total, MAX_PAGES_PER_QUESTION))]
-    document.close()
-    return pages, total
+    return document
+
+
+def _page_text(document, index: int) -> str:
+    textpage = document[index].get_textpage()
+    try:
+        return " ".join(textpage.get_text_range().split())
+    finally:
+        textpage.close()
+
+
+def _pdf_text(document) -> list[str]:
+    """Page texts from the start, until the character budget is used. Empty if the PDF has no real text layer."""
+    total = len(document)
+    sample = [_page_text(document, i) for i in range(min(total, MAX_PAGES_PER_QUESTION))]
+    if sum(len(t) for t in sample) / len(sample) < MIN_TEXT_CHARS_PER_PAGE:
+        return []
+    pages, used = [], 0
+    for index in range(min(total, MAX_TEXT_PAGES)):
+        text = sample[index] if index < len(sample) else _page_text(document, index)
+        if pages and used + len(text) > MAX_TEXT_CHARS:
+            break
+        pages.append(text[:MAX_TEXT_CHARS])
+        used += len(pages[-1])
+    return pages
+
+
+def _pages_label(name: str, shown: int, total: int) -> str:
+    return f"Using: {name} (page 1 of {total})" if shown == 1 else f"Using: {name} (pages 1 to {shown} of {total})"
+
+
+def _load_pdf(path: Path, name: str) -> Loaded:
+    document = _open_pdf(path)
+    try:
+        total = len(document)
+        texts = _pdf_text(document)
+        if texts:
+            shown = len(texts)
+            thumbnail = document[0].render(scale=THUMBNAIL_SCALE).to_pil().convert("RGB")
+            text = "\n\n".join(f"[Page {i + 1}]\n{t}" for i, t in enumerate(texts))
+            note = f"This is the text of pages 1 to {shown} of a {total}-page document."
+            if shown < total:
+                note += f" Only the first {shown} pages are included."
+            return Loaded(images=[], label=_pages_label(name, shown, total), note=note, text=text, thumbnail=thumbnail)
+        pages = [document[i].render(scale=PDF_RENDER_SCALE).to_pil().convert("RGB")
+                 for i in range(min(total, MAX_PAGES_PER_QUESTION))]
+    finally:
+        document.close()
+    shown = len(pages)
+    note = f"The images are pages 1 to {shown} of a {total}-page document, in order."
+    if shown < total:
+        note += f" Only the first {shown} pages are included."
+    return Loaded(images=pages, label=_pages_label(name, shown, total), note=note, thumbnail=pages[0])
 
 
 def _docx_to_pdf(path: Path) -> Path:
@@ -84,13 +140,7 @@ def load_for_question(paths: list[Path]) -> Loaded:
     if suffix == ".docx":
         first, suffix = _docx_to_pdf(first), ".pdf"
     if suffix == ".pdf":
-        pages, total = _render_pdf(first)
-        shown = len(pages)
-        label = f"Using: {files[0].name} (page 1 of {total})" if shown == 1 else f"Using: {files[0].name} (pages 1 to {shown} of {total})"
-        note = f"The images are pages 1 to {shown} of a {total}-page document, in order."
-        if shown < total:
-            note += f" Only the first {shown} pages are included."
-        return Loaded(images=pages, label=label, note=note)
+        return _load_pdf(first, files[0].name)
     images = []
     for path in files:
         if path.suffix.lower() not in IMAGE_SUFFIXES:
@@ -99,4 +149,4 @@ def load_for_question(paths: list[Path]) -> Loaded:
         if len(images) == MAX_IMAGES:
             break
     label = f"Using: {files[0].name}" if len(images) == 1 else f"Using: {len(images)} images"
-    return Loaded(images=images, label=label, note="")
+    return Loaded(images=images, label=label, note="", thumbnail=images[0])

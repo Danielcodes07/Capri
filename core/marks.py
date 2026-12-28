@@ -245,6 +245,34 @@ def crop(image: Image.Image, box: Box, pad: int = 0, zoom_to: int | None = None)
     return piece
 
 
+SHEET_COLUMNS = 3
+SHEET_CELL = (220, 96)     # (width, height) of one cell, number band included
+SHEET_BAND = 24            # number band above each crop
+SHEET_GAP = 6
+
+
+def contact_sheet(pieces: Sequence[Image.Image], first_number: int = 1) -> Image.Image:
+    """Crops in a numbered grid (white cells, number band above each), for asking about many elements at once."""
+    cell_w, cell_h = SHEET_CELL
+    rows = (len(pieces) + SHEET_COLUMNS - 1) // SHEET_COLUMNS
+    cols = min(SHEET_COLUMNS, len(pieces))
+    sheet = Image.new("RGB", (cols * (cell_w + SHEET_GAP) + SHEET_GAP, rows * (cell_h + SHEET_GAP) + SHEET_GAP),
+                      (40, 40, 40))
+    draw = ImageDraw.Draw(sheet)
+    font = _font(LABEL_FONT_PX)
+    for index, piece in enumerate(pieces):
+        x0 = SHEET_GAP + (index % SHEET_COLUMNS) * (cell_w + SHEET_GAP)
+        y0 = SHEET_GAP + (index // SHEET_COLUMNS) * (cell_h + SHEET_GAP)
+        draw.rectangle((x0, y0, x0 + cell_w - 1, y0 + cell_h - 1), fill=(255, 255, 255))
+        draw.rectangle((x0, y0, x0 + cell_w - 1, y0 + SHEET_BAND - 1), fill=BOX_COLOR)
+        draw.text((x0 + 6, y0 + 2), str(first_number + index), fill=LABEL_TEXT, font=font)
+        room_w, room_h = cell_w - 8, cell_h - SHEET_BAND - 6
+        scale = min(room_w / piece.width, room_h / piece.height)
+        fitted = piece.resize((max(1, round(piece.width * scale)), max(1, round(piece.height * scale))), Image.LANCZOS)
+        sheet.paste(fitted, (x0 + (cell_w - fitted.width) // 2, y0 + SHEET_BAND + 3 + (room_h - fitted.height) // 2))
+    return sheet
+
+
 def row_strip(image: Image.Image, box: Box, pad_y: int = 10) -> Box:
     y0 = max(0, box.y - pad_y)
     y1 = min(image.height, box.y + box.h + pad_y)

@@ -10,7 +10,6 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-import numpy as np
 from PIL import Image
 
 from core import config
@@ -20,7 +19,7 @@ from core.logging_utils import RunLogger
 from core.marks import Box
 from core.perception import Perceiver
 from core.planner import PlannerState, enforce_stop
-from core.screen import Capture
+from core.screen import Capture, changed_percent
 
 log = logging.getLogger("capri.agent")
 
@@ -28,9 +27,9 @@ CLICK_ACTIONS = ("click", "double_click", "right_click")
 MIN_CHANGED_PERCENT = 0.05
 MAX_LOCAL_CHANGE_PERCENT = 25.0
 MAX_PRECLICK_DRIFT_PERCENT = 0.5
-OPEN_WAIT_STEPS_S = (0.6, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0)  # apps take a few seconds to show a window
+OPEN_WAIT_STEPS_S = (0.3, 0.4, 0.6, 0.8, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0)  # check often early; slow apps still get ~12 s
 OPEN_CHANGED_PERCENT = 1.5   # a new window or menu, not just a highlighted icon
-OPEN_SETTLE_S = 0.8
+OPEN_SETTLE_S = 0.5
 TASKBAR_FRACTION = 0.065     # bottom strip of the screen: taskbar or Dock, where one click opens an app
 Approver = Callable[[str, Box, Capture], bool]
 
@@ -89,7 +88,7 @@ class AgentRun:
                 return
             time.sleep(pause)
             waited += pause
-            changed = _changed_percent(before, self.capture_screen().image)
+            changed = changed_percent(before, self.capture_screen().image)
             if changed is not None and changed >= OPEN_CHANGED_PERCENT:
                 time.sleep(OPEN_SETTLE_S)
                 self.logger.event("wait_for_open", step=step, seconds=round(waited + OPEN_SETTLE_S, 1),
@@ -127,7 +126,7 @@ class AgentRun:
                 chosen_box = decision.box
             elif target.action in ("double_click", "right_click"):
                 # Opening an item or a context menu is expected to change a large part of the screen.
-                changed = _changed_percent(before, shot.image)
+                changed = changed_percent(before, shot.image)
                 screen_changed = changed is not None and changed >= MIN_CHANGED_PERCENT
                 effect = self.perceiver.opened_confirmed(shot.image, target, step) if screen_changed else None
                 state.vision = {"decision": "after_action", "screen_changed_percent": changed,
@@ -136,7 +135,7 @@ class AgentRun:
                 self.logger.event("after_action", step=step, **state.vision)
                 chosen_box = None
             else:
-                changed = _changed_percent(before, shot.image)
+                changed = changed_percent(before, shot.image)
                 local_change = changed is not None and MIN_CHANGED_PERCENT <= changed <= MAX_LOCAL_CHANGE_PERCENT
                 effect = self.perceiver.effect_confirmed(shot.image, acted_box, target, step) if local_change else None
                 same_item = (self.perceiver.shows_context(shot.image, acted_box, target.context, step)
@@ -164,7 +163,7 @@ class AgentRun:
                     self._last_action = time.monotonic()
                     return self.logger.finish("stop", "the user did not approve the action", steps=step, seconds=self._seconds())
                 fresh = self.capture_screen()
-                drift = _changed_percent(shot.image, fresh.image)
+                drift = changed_percent(shot.image, fresh.image)
                 if drift is None or drift > MAX_PRECLICK_DRIFT_PERCENT:
                     name = self.logger.image(f"step_{step:02d}_preclick.png", fresh.image)
                     self.logger.event("stale_screen", step=step, changed_percent=drift, screenshot=name,
@@ -187,11 +186,3 @@ class AgentRun:
             self._last_action = time.monotonic()
             return self.logger.finish("stop", f"action '{planned.action}' is not supported in this loop", steps=step, seconds=self._seconds())
         return self.logger.finish("stop", f"step cap of {self.settings.max_steps} reached", seconds=self._seconds())
-
-
-def _changed_percent(before: Image.Image | None, after: Image.Image) -> float | None:
-    if before is None or before.size != after.size:
-        return None
-    a = np.asarray(before.convert("L").resize((320, 180)), dtype=np.int16)
-    b = np.asarray(after.convert("L").resize((320, 180)), dtype=np.int16)
-    return round(float((np.abs(a - b) > 12).mean() * 100), 3)

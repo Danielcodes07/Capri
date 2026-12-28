@@ -81,3 +81,12 @@ def capture(point: tuple[int, int] | None = None, reject_blank: bool = True) -> 
     if reject_blank and looks_blank(image):
         raise CapriError(Code.SCREEN_CAPTURE_BLANK)
     return Capture(image=image, monitor=Monitor(mon["left"], mon["top"], mon["width"], mon["height"]))
+
+
+def changed_percent(before: Image.Image | None, after: Image.Image) -> float | None:
+    """Share of the screen (percent) that differs between two screenshots, on a small grey copy."""
+    if before is None or before.size != after.size:
+        return None
+    a = np.asarray(before.convert("L").resize((320, 180)), dtype=np.int16)
+    b = np.asarray(after.convert("L").resize((320, 180)), dtype=np.int16)
+    return round(float((np.abs(a - b) > 12).mean() * 100), 3)

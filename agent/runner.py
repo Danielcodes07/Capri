@@ -18,7 +18,7 @@ log = logging.getLogger("capri.runner")
 
 
 class Models:
-    """Starts (or reuses) the VisionPsy2 server and, when its file exists, the planner server."""
+    """Starts (or reuses) the VisionPsy2 server. The planner server starts only the first time a goal needs it."""
 
     def __init__(self, gpu: bool = False, use_planner: bool = True):
         self.vision = model_server.ManagedServer(model_server.vision_spec(gpu))
@@ -31,16 +31,21 @@ class Models:
 
     def start(self) -> None:
         self.vision.ensure_running()
-        if self.planner is not None:
-            try:
-                self.planner.ensure_running()
-            except Exception as error:
-                log.warning("planner server unavailable (%s); using the rule-based planner", error)
-                self.planner_note = f"planner server failed to start ({error}); using the rule-based planner"
-                self.planner = None
+
+    def ensure_planner(self) -> bool:
+        if self.planner is None:
+            return False
+        try:
+            self.planner.ensure_running()
+            return True
+        except Exception as error:
+            log.warning("planner server unavailable (%s); using the rule-based planner", error)
+            self.planner_note = f"planner server failed to start ({error}); using the rule-based planner"
+            self.planner = None
+            return False
 
     def make_planner(self):
-        return LlmPlanner() if self.planner is not None else RuleBasedPlanner()
+        return LlmPlanner(ensure_server=self.ensure_planner) if self.planner is not None else RuleBasedPlanner()
 
     def stop(self) -> None:
         if self.planner is not None:

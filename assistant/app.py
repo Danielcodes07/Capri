@@ -21,14 +21,15 @@ from agent.runner import Models
 from assistant import theme
 from assistant.edge_pulse import EdgePulse
 from assistant.popup import Popup
-from assistant.workers import AnswerWorker, AskContext, ModelStarter
+from assistant.workers import AnswerWorker, AskContext, ModelStarter, Prereader
 from core import settings as user_settings
 from core.errors import CapriError
 from core.logging_utils import setup_app_logging
-from core.screen import capture, is_wayland
+from core.screen import capture, changed_percent, is_wayland
 
 log = logging.getLogger("capri.assistant")
 INSTANCE_KEY = f"capri-assistant-{getpass.getuser()}"
+SAME_SCREEN_PERCENT = 0.3  # below this, Send keeps the screenshot that was already read
 
 
 def pil_to_pixmap(image: Image.Image) -> QPixmap:
@@ -76,6 +77,7 @@ class Assistant(QObject):
         self.starter = ModelStarter(self.models)
         self.starter.ready.connect(self._on_model_ready)
         self.starter.failed.connect(self._on_model_failed)
+        self.prereader = Prereader(self.starter)
         self.model_error = ""
         self.popup = Popup(translucent=True, animate=True)
         self.popup.glass_enabled = bool(self.settings.get("liquid_glass", True))
@@ -225,34 +227,46 @@ class Assistant(QObject):
             self.agent.stop()
             self.popup.set_status("Agent stopped", error=True)
 
-    def use_full_screen(self, refresh_view: bool = True) -> None:
+    def use_full_screen(self, refresh_view: bool = True, preread: bool = True) -> None:
         if self.full_screen is None:
             return
         self.context = AskContext(kind="screen", label="Using: full screen", images=[self.full_screen])
         self.popup.set_context(self.context.label, pil_to_pixmap(self.full_screen), False)
+        if preread:
+            self._preread()
 
-    def use_images(self, images: list[Image.Image], label: str, note: str = "") -> None:
-        self.context = AskContext(kind="file", label=label, images=images, note=note)
-        self.popup.set_context(label, pil_to_pixmap(images[0]), True)
+    def use_images(self, images: list[Image.Image], label: str, note: str = "", text: str = "",
+                   thumbnail: Image.Image | None = None) -> None:
+        self.context = AskContext(kind="file", label=label, images=images, note=note, text=text)
+        self.popup.set_context(label, pil_to_pixmap(thumbnail or images[0]), True)
+        self._preread()
 
-    def recapture_then(self, after) -> None:
+    def _preread(self) -> None:
+        """Start reading what the next question is about while the user types (not in agent mode)."""
+        if self.context is not None and not self.popup.agent_mode and not self.model_error:
+            self.prereader.start(self.context)
+
+    def recapture_then(self, after, preread: bool = False) -> None:
         self.pulse.stop()
 
         def grab() -> None:
             try:
-                self.full_screen = capture().image
-                self.popup.set_backdrop(self.full_screen)
-                if self.context is None or self.context.kind == "screen":
-                    self.use_full_screen()
+                fresh = capture().image
+                changed = changed_percent(self.full_screen, fresh)
+                if changed is None or changed > SAME_SCREEN_PERCENT:
+                    self.full_screen = fresh
+                    self.popup.set_backdrop(fresh)
+                    if self.context is None or self.context.kind == "screen":
+                        self.use_full_screen(preread=preread)
             except CapriError as error:
                 self.popup.show_message(error.user_message)
             self.popup.open()
             after()
 
-        self.popup.dismiss(after=lambda: QTimer.singleShot(theme.RECAPTURE_SETTLE_MS, grab))
+        self.popup.dismiss(after=lambda: QTimer.singleShot(theme.RECAPTURE_SETTLE_MS, grab), instant=True)
 
     def refresh(self) -> None:
-        self.recapture_then(lambda: None)
+        self.recapture_then(lambda: None, preread=True)
 
     def on_send(self, question: str) -> None:
         if self.popup.agent_mode:
@@ -308,6 +322,7 @@ class Assistant(QObject):
             note = "The first image is the area the user circled; the second is the whole screen for context." if len(images) > 1 else ""
             self.context = AskContext(kind="selection", label="Using: selected area", images=images, note=note)
             self.popup.set_context("Using: selected area", pil_to_pixmap(crop), True)
+            self._preread()
 
         def show_overlay() -> None:
             self.overlay = SelectOverlay(frozen, selected)
@@ -336,13 +351,14 @@ class Assistant(QObject):
         except FileError as error:
             self.popup.show_message(str(error))
             return
-        self.use_images(loaded.images, loaded.label, loaded.note)
+        self.use_images(loaded.images, loaded.label, loaded.note, text=loaded.text, thumbnail=loaded.thumbnail)
 
     def run_agent(self, goal: str) -> None:
         from assistant.live_agent import LiveAgent
 
         if self.agent is None:
             self.agent = LiveAgent(self)
+        self.prereader.cancel()
         self.agent.start(goal)
 
     def quit(self) -> None:

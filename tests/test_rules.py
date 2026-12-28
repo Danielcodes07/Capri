@@ -17,7 +17,6 @@ from core.planner import (  # noqa: E402
     Target,
     enforce_stop,
     parse_goal_rules,
-    validate_action,
 )
 
 
@@ -56,12 +55,9 @@ def test_planner_stop_cannot_be_overridden():
     assert "overrides" in forced.reason
 
 
-def test_planner_may_only_click_the_element_visionpsy2_chose():
-    vision = {"decision": "found", "chosen_mark": 4, "verified": True}
-    assert validate_action({"action": "click", "target": 5, "text": "", "reason": ""}, _state(vision)) is None
-    assert validate_action({"action": "click", "target": 4, "text": "", "reason": ""}, _state(vision)).target == 4
-    assert validate_action({"action": "click", "target": 4, "extra": 1}, _state(vision)) is None
-    assert validate_action({"action": "click", "target": 4, "text": "", "reason": ""}, _state({"decision": "stop"})) is None
+def test_planner_only_clicks_the_element_visionpsy2_chose():
+    planned = RuleBasedPlanner().next_action(_state({"decision": "found", "chosen_mark": 4, "verified": True}))
+    assert planned.action == "click" and planned.target == 4
 
 
 def test_rule_planner_clicks_once_then_finishes_only_on_confirmed_effect():
@@ -117,30 +113,35 @@ def test_separation_check_passes_on_this_repository():
     assert result.returncode == 0, result.stdout
 
 
-def test_llm_goal_split_is_only_a_second_candidate_after_the_rules():
-    from core.planner import LlmPlanner
-
-    planner = LlmPlanner(base_url="http://127.0.0.1:9")
-    planner._complete = lambda user, schema: {"label": "Approve invoice", "context": "INV-1042 for Northwind Traders",
-                                               "action": "click"}
-    candidates = planner.goal_candidates("Approve invoice INV-1042 for Northwind Traders")
-    assert [c.label for c in candidates] == ["Approve", "Approve invoice"]
-
-
 def test_llm_goal_split_identical_to_rules_adds_no_candidate():
     from core.planner import LlmPlanner
 
     planner = LlmPlanner(base_url="http://127.0.0.1:9")
-    planner._complete = lambda user, schema: {"label": "approve", "context": "invoice INV-1042", "action": "click"}
-    assert [c.label for c in planner.goal_candidates("Approve invoice INV-1042")] == ["Approve"]
+    planner._complete = lambda user, schema: {"label": "Thing I write documents in", "context": "", "action": "click"}
+    labels = [c.label for c in planner.goal_candidates("launch the thing I write documents in")]
+    assert len(labels) == len(set(label.lower() for label in labels))
 
 
-def test_planner_answer_contradicting_the_confirmed_effect_is_rejected():
-    from core.planner import PlannerState, Target, validate_action
+def test_model_is_not_started_or_asked_when_the_rules_can_read_the_goal():
+    from core.planner import LlmPlanner
 
-    state = PlannerState(goal="g", target=Target("Approve", "x"),
-                         vision={"decision": "after_action", "effect_confirmed": True})
-    assert validate_action({"action": "stop", "target": None, "text": "", "reason": "worked"}, state) is None
-    assert validate_action({"action": "done", "target": None, "text": "", "reason": "worked"}, state).action == "done"
-    state.vision["effect_confirmed"] = False
-    assert validate_action({"action": "done", "target": None, "text": "", "reason": ""}, state) is None
+    def unexpected(*_args):
+        raise AssertionError("the planner model was used")
+
+    started = []
+    planner = LlmPlanner(base_url="http://127.0.0.1:9", ensure_server=lambda: started.append(1) or True)
+    planner._complete = unexpected
+    for goal in ("Approve invoice INV-1042 for Northwind Traders", "Open Word", "click on the word desktop icon for me",
+                 "open my browser"):
+        assert planner.goal_candidates(goal)
+    state = _state({"decision": "found", "chosen_mark": 2, "verified": True})
+    assert planner.next_action(state).action == "click"
+    assert not started
+
+
+def test_model_is_started_for_a_description_and_rules_are_kept_if_it_cannot_start():
+    from core.planner import LlmPlanner
+
+    planner = LlmPlanner(base_url="http://127.0.0.1:9", ensure_server=lambda: False)
+    candidates = planner.goal_candidates("launch the program I use for budgets")
+    assert candidates and "planner_unavailable" in planner.fallbacks_used

@@ -35,7 +35,7 @@ RISKY_WORDS = re.compile(
     r"personal|credit|card|sign out|log out)\b", re.IGNORECASE)
 LIVE_MAX_STEPS = 6
 LIVE_TIMEOUT_S = 300
-STEP_PAUSE_S = 1.0
+STEP_PAUSE_S = 0.4
 MAX_LABEL_IN_MESSAGE = 40
 
 

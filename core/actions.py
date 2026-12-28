@@ -14,7 +14,7 @@ from core.screen import Capture
 
 ActionKind = Literal["click", "double_click", "right_click", "type", "key", "scroll"]
 MOVE_SECONDS = 0.25
-SETTLE_SECONDS = 0.8
+SETTLE_SECONDS = 0.5
 
 
 @dataclass(frozen=True)

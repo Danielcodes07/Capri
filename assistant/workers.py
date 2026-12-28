@@ -18,6 +18,11 @@ ASSISTANT_INSTRUCTIONS = (
     "You are Capri, a helpful assistant that can see what the user sees. "
     "Answer the user's question from the image{plural}. Be concise and specific, and say so if the answer is not visible."
 )
+DOCUMENT_INSTRUCTIONS = (
+    "You are Capri, a helpful assistant. Answer the user's question from the document text below. "
+    "Be concise and specific, and say so if the answer is not in it."
+)
+PREREAD_WAIT_S = 300
 
 
 @dataclass
@@ -26,6 +31,48 @@ class AskContext:
     label: str
     images: list[Image.Image] = field(default_factory=list)
     note: str = ""
+    text: str = ""  # a document's own text, sent instead of page images
+
+
+def context_prompt(context: AskContext) -> str:
+    """The first message: what to look at. The question follows as its own message, so this part can be pre-read."""
+    if context.text:
+        prompt = DOCUMENT_INSTRUCTIONS
+    else:
+        prompt = ASSISTANT_INSTRUCTIONS.format(plural="s" if len(context.images) > 1 else "")
+    if context.note:
+        prompt += " " + context.note
+    if context.text:
+        prompt += "\n\nDocument text:\n" + context.text
+    return prompt
+
+
+class Prereader:
+    """Reads the current screenshot or file while the user is still typing; the latest request wins."""
+
+    def __init__(self, starter: "ModelStarter"):
+        self.starter = starter
+        self._latest = 0
+        self._lock = threading.Lock()
+
+    def start(self, context: AskContext) -> None:
+        with self._lock:
+            self._latest += 1
+            ticket = self._latest
+        threading.Thread(target=self._run, args=(ticket, context), daemon=True).start()
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._latest += 1
+
+    def _run(self, ticket: int, context: AskContext) -> None:
+        if not self.starter.is_ready.wait(PREREAD_WAIT_S) or ticket != self._latest:
+            return
+        try:
+            seconds = VisionClient().prepare(context.images, context_prompt(context))
+            log.info("pre-read %s in %.1fs", context.kind, seconds)
+        except CapriError as error:
+            log.info("pre-read skipped: %s", error)
 
 
 class ModelStarter(QThread):
@@ -69,13 +116,9 @@ class AnswerWorker(QThread):
         if not self.starter.is_ready.wait(self.max_wait_s):
             self.failed.emit("The model is still loading. Try again in a moment.")
             return
-        plural = "s" if len(self.context.images) > 1 else ""
-        prompt = ASSISTANT_INSTRUCTIONS.format(plural=plural)
-        if self.context.note:
-            prompt += " " + self.context.note
-        prompt += f"\n\nQuestion: {self.question}"
         try:
-            for piece in VisionClient().stream(self.context.images, prompt):
+            for piece in VisionClient().stream(self.context.images, context_prompt(self.context),
+                                               follow_up=f"Question: {self.question}"):
                 if self._cancel.is_set():
                     return
                 self.chunk.emit(piece)

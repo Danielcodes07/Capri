@@ -6,6 +6,7 @@ from PIL import Image, ImageDraw
 
 from core import marks
 from core.logging_utils import RunLogger
+from core import perception
 from core.perception import Perceiver
 from core.planner import Target
 from core.vision_client import VisionAnswer
@@ -44,13 +45,34 @@ def test_outline_proposer_misses_borderless_icons():
     assert marks.propose_boxes(image) == []
 
 
+def _red(image: Image.Image) -> bool:
+    pixels = np.asarray(image.convert("RGB")).reshape(-1, 3)
+    return bool(((pixels[:, 0] > 200) & (pixels[:, 1] < 60) & (pixels[:, 2] < 60)).any())
+
+
+def red_cells(sheet: Image.Image) -> list[int]:
+    """Numbers of the grid cells (as laid out by marks.contact_sheet) whose crop shows the target red."""
+    cell_w, cell_h = marks.SHEET_CELL
+    found, index = [], 0
+    while True:
+        x0 = marks.SHEET_GAP + (index % marks.SHEET_COLUMNS) * (cell_w + marks.SHEET_GAP)
+        y0 = marks.SHEET_GAP + (index // marks.SHEET_COLUMNS) * (cell_h + marks.SHEET_GAP)
+        if y0 + cell_h > sheet.height:
+            return found
+        if _red(sheet.crop((x0, y0 + marks.SHEET_BAND, x0 + cell_w, y0 + cell_h))):
+            found.append(index + 1)
+        index += 1
+
+
 class ScriptedVision:
     """Says yes when the image contains the target icon's red; counts 1 if it is on screen, else 0."""
 
     def ask(self, images, prompt, max_tokens=16, grammar=None, max_side=None):
-        pixels = np.asarray(images[0].convert("RGB")).reshape(-1, 3)
-        has_red = bool(((pixels[:, 0] > 200) & (pixels[:, 1] < 60) & (pixels[:, 2] < 60)).any())
-        if prompt.startswith("How many"):
+        has_red = _red(images[0])
+        if prompt.startswith("Each numbered cell"):
+            cells = red_cells(images[0])
+            text = " ".join(map(str, cells)) or "none"
+        elif prompt.startswith("How many"):
             text = "1" if has_red else "0"
         elif prompt.startswith("Does this part of the screen"):
             text = "yes" if has_red else "no"
@@ -126,3 +148,71 @@ def test_alternative_label_is_tried_before_tiling(tmp_path: Path):
     decision = perceiver.locate(image, wrong, step=1, alternatives=[right])
     assert decision.target == right
     assert decision.decision == "found" and not decision.used_tiling
+
+
+class Recording(ScriptedVision):
+    def __init__(self, sheet_answer: str | None = None):
+        self.prompts: list[str] = []
+        self.sheet_answer = sheet_answer
+
+    def ask(self, images, prompt, **kwargs):
+        self.prompts.append(prompt)
+        if self.sheet_answer is not None and prompt.startswith(("Each numbered cell", "List the numbers")):
+            return VisionAnswer(text=self.sheet_answer, seconds=0.0, prompt_tokens=None, completion_tokens=None)
+        return super().ask(images, prompt, **kwargs)
+
+    def count(self, start: str) -> int:
+        return sum(p.startswith(start) for p in self.prompts)
+
+
+def buttons(count: int, red_at: int) -> Image.Image:
+    image = Image.new("RGB", (1280, 720), (245, 245, 245))
+    draw = ImageDraw.Draw(image)
+    for i in range(count):
+        x, y = 80 + (i % 5) * 230, 200 + (i // 5) * 120
+        fill = TARGET_RGB if i == red_at else (200, 200, 200)
+        draw.rectangle([x, y, x + 150, y + 50], fill=fill, outline=(40, 40, 40), width=2)
+    return image
+
+
+def test_many_boxes_are_narrowed_by_one_grid_question(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(perception, "MIN_OUTLINED_FOR_SHEET", 4)  # as on a busy page
+    image = buttons(10, red_at=6)
+    assert len(marks.propose_boxes(image)) == 10
+    vision = Recording()
+    decision = Perceiver(vision, RunLogger(tmp_path, save_images=False)).locate(
+        image, Target(label="Item 1", context="", action="click"), step=1)
+    assert decision.decision == "found"
+    assert vision.count("Each numbered cell") == 1
+    assert vision.count("Does this UI element") == 2  # the one shortlisted box, then the zoomed verify
+
+
+def test_a_box_the_grid_missed_is_still_found_by_checking_one_by_one(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(perception, "MIN_OUTLINED_FOR_SHEET", 4)  # as on a busy page
+    image = buttons(10, red_at=6)
+    vision = Recording(sheet_answer="none")
+    decision = Perceiver(vision, RunLogger(tmp_path, save_images=False)).locate(
+        image, Target(label="Item 1", context="", action="click"), step=1)
+    assert decision.decision == "found"
+    assert vision.count("Does this UI element") >= 10
+
+
+def test_plain_background_tiles_are_not_asked_about(tmp_path: Path):
+    image, _ = desktop()  # icons only down the left edge
+    vision = Recording()
+    Perceiver(vision, RunLogger(tmp_path, save_images=False)).locate(
+        image, Target(label="Item 1", context="", action="double_click"), step=1)
+    assert 0 < vision.count("Does this part of the screen") < 9
+
+
+def test_contact_sheet_numbers_every_crop():
+    pieces = [Image.new("RGB", (120, 40), (200, 200, 200)) for _ in range(7)]
+    pieces[4] = Image.new("RGB", (120, 40), TARGET_RGB)
+    assert red_cells(marks.contact_sheet(pieces)) == [5]
+
+
+def test_a_few_outlined_buttons_are_checked_one_by_one(tmp_path: Path):
+    vision = Recording()
+    Perceiver(vision, RunLogger(tmp_path, save_images=False)).locate(
+        buttons(10, red_at=6), Target(label="Item 1", context="", action="click"), step=1)
+    assert vision.count("Each numbered cell") == 0

@@ -28,7 +28,7 @@ If a download is interrupted, run setup again; it resumes and skips anything alr
 
 | Flag | Effect |
 |---|---|
-| `--skip-planner` | Skip the 1.3 GB planner model (a built-in rule-based planner is used) |
+| `--skip-planner` | Skip the 1.3 GB planner model. It is only used for agent requests that describe an item instead of naming it; without it, the built-in rules are used |
 | `--skip-voice` | Skip the speech-to-text model |
 | `--check-only` | Verify the install without changing anything |
 | `--force` | Redo everything |
@@ -49,13 +49,13 @@ On macOS or Linux, if double-clicking does nothing, run `chmod +x start.command 
 
 ## Using the assistant
 
-**Ask about your screen.** Press **Ctrl+Shift+Space**. Type your question and press **Enter**. Capri reads the screen and answers in the pop-up. Press **Esc**, the **✕**, or the hotkey again to close it.
+**Ask about your screen.** Press **Ctrl+Shift+Space**. Type your question and press **Enter**. Capri starts reading the screen as soon as the pop-up opens, so the answer usually starts right away. Press **Esc**, the **✕**, or the hotkey again to close it.
 
 **Circle to search.** Click the circle button and draw around part of the screen to ask about just that area. Click the ✕ on the "Using:" label to go back to the full screen.
 
 **Voice.** Click the mic and speak. Recording stops when you pause, and your words appear in the input box.
 
-**Images and PDFs.** Click **+**, drag a file onto the pop-up, or paste an image with Ctrl+V. For a PDF, Capri reads the first 3 pages.
+**Images and PDFs.** Click **+**, drag a file onto the pop-up, or paste an image with Ctrl+V. For a PDF with selectable text, Capri reads the text of its first pages (up to about 12,000 characters); for a scanned PDF it reads the first 3 pages as images. The label shows which pages are included.
 
 **Agent mode.** Click the agent button at the top right of the pop-up and type a goal, for example `Approve invoice INV-1042 for Northwind Traders`, `Open Word` or `Click the Submit button`. Everyday phrasing works too ("can you open the Word app for me?", "open my browser"); it works best when the request includes the text shown on or under the item.
 - It can click, double-click and right-click, and chain up to 4 steps (`Open File Explorer, then click Downloads`).

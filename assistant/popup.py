@@ -500,14 +500,14 @@ class Popup(QWidget):
         self.input.setFocus(Qt.ActiveWindowFocusReason)
         QTimer.singleShot(60, lambda: (self.activateWindow(), self.input.setFocus(Qt.ActiveWindowFocusReason)))
 
-    def dismiss(self, after=None) -> None:
+    def dismiss(self, after=None, instant: bool = False) -> None:
         if self._anim is not None:
             self._anim.stop()
         if not self.isVisible():
             if after:
                 after()
             return
-        if not self.animate:
+        if not self.animate or instant:
             self.hide()
             if after:
                 after()
