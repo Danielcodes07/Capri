@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from agent.loop import AgentConfig, AgentRun, Approver
+from agent.loop import AgentConfig, AgentRun, Approver, Typing
 from core import assets, model_server
 from core.actions import Executor
 from core.logging_utils import RunLogger
@@ -63,6 +63,9 @@ def run_goal(
     should_stop: Callable[[], bool] = lambda: False,
     save_images: bool = True,
     settings: AgentConfig | None = None,
+    typing: Typing | None = None,
+    sensitive: str = "",
+    focus_check: Callable[[], str | None] | None = None,
 ) -> dict:
     logger = RunLogger(folder, save_images=save_images)
     if models.planner_note:
@@ -79,6 +82,9 @@ def run_goal(
         approve=approve,
         should_stop=should_stop,
         settings=settings or AgentConfig(),
+        typing=typing,
+        sensitive=sensitive,
+        focus_check=focus_check,
     )
     outcome = agent.run()
     fallbacks = getattr(agent.planner, "fallbacks_used", [])

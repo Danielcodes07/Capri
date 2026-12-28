@@ -19,6 +19,11 @@ from assistant.win_focus import force_foreground
 INPUT_MAX_LINES = 5
 ANSWER_MIN_HEIGHT = 28
 COPY_FEEDBACK_MS = 1500
+FULL_CONTROL_HINTS = {
+    False: "Full control is off: Capri asks before every step. Click to let it act on its own",
+    True: "Full control is on: Capri acts on its own, but still asks before sign-ins, passwords, payments, "
+          "sending and deleting",
+}
 
 
 class InputBox(QPlainTextEdit):
@@ -79,6 +84,7 @@ class Popup(QWidget):
     image_pasted = Signal(QImage)
     clear_selection_requested = Signal()
     agent_toggled = Signal(bool)
+    full_control_toggled = Signal(bool)
     escape_pressed = Signal()
     closed = Signal()
     position_saved = Signal(object)
@@ -90,6 +96,7 @@ class Popup(QWidget):
         self.anchor: tuple[int, int] | None = None
         self.agent_mode = False
         self.agent_running = False
+        self.full_control = False
         if translucent:
             self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAcceptDrops(True)
@@ -189,14 +196,17 @@ class Popup(QWidget):
         self.drag.dragged.connect(self._on_drag)
         self.drag.drag_finished.connect(lambda: self.position_saved.emit(self.anchor))
         self.drag.reset_requested.connect(self.reset_position)
-        self.agent_btn = IconButton("agent", "Agent mode: Capri clicks for you, asking first", self.frame)
+        self.agent_btn = IconButton("agent", "Agent mode: Capri does things on your computer for you", self.frame)
         self.agent_btn.clicked.connect(self._toggle_agent)
+        self.control_btn = IconButton("bolt", FULL_CONTROL_HINTS[False], self.frame)
+        self.control_btn.clicked.connect(lambda: self.full_control_toggled.emit(not self.full_control))
+        self.control_btn.hide()
         self.refresh_btn = IconButton("refresh", "Take a new screenshot", self.frame)
         self.refresh_btn.clicked.connect(self.refresh_requested)
         self.close_btn = IconButton("close", "Close (Esc)", self.frame)
         self.close_btn.clicked.connect(self.closed)
         top.addWidget(self.drag, 1)
-        for button in (self.agent_btn, self.refresh_btn, self.close_btn):
+        for button in (self.control_btn, self.agent_btn, self.refresh_btn, self.close_btn):
             top.addWidget(button)
         body.addLayout(top)
 
@@ -292,9 +302,26 @@ class Popup(QWidget):
     def _toggle_agent(self) -> None:
         self.agent_mode = not self.agent_mode
         self.agent_btn.set_active(self.agent_mode)
-        self.input.setPlaceholderText("Tell Capri what to do (it asks before each click)…" if self.agent_mode
-                                      else "Ask about your screen…")
+        self.control_btn.setVisible(self.agent_mode)
+        self._update_placeholder()
         self.agent_toggled.emit(self.agent_mode)
+
+    def set_full_control(self, on: bool) -> None:
+        """Full control: the agent acts without asking, except for sign-ins, passwords, payments, sending and deleting."""
+        self.full_control = on
+        self.control_btn.active = on
+        self.control_btn.set_hint(FULL_CONTROL_HINTS[on])
+        self.control_btn.update()
+        self._update_placeholder()
+
+    def _update_placeholder(self) -> None:
+        if not self.agent_mode:
+            text = "Ask about your screen…"
+        elif self.full_control:
+            text = "Tell Capri what to do (full control: asks only for sensitive steps)…"
+        else:
+            text = "Tell Capri what to do (it asks before each step)…"
+        self.input.setPlaceholderText(text)
 
     def _update_send(self) -> None:
         if self.agent_running:

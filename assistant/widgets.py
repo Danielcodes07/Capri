@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QWidget
 
 from assistant import theme
 
-ICONS = ("plus", "send", "circle", "mic", "refresh", "close", "stop", "agent", "copy", "check")
+ICONS = ("plus", "send", "circle", "mic", "refresh", "close", "stop", "agent", "copy", "check", "bolt")
 
 
 class IconButton(QAbstractButton):
@@ -143,6 +143,10 @@ class IconButton(QAbstractButton):
             p.drawLine(QPointF(c.x(), c.y() - s * 0.9), QPointF(c.x(), c.y() - s * 1.3))
             p.setBrush(ink)
             p.drawEllipse(QPointF(c.x(), c.y()), s * 0.28, s * 0.28)
+        elif self.icon == "bolt":
+            p.drawPolygon([QPointF(c.x() + s * 0.25, c.y() - s * 1.15), QPointF(c.x() - s * 0.6, c.y() + s * 0.15),
+                           QPointF(c.x() - s * 0.02, c.y() + s * 0.15), QPointF(c.x() - s * 0.25, c.y() + s * 1.15),
+                           QPointF(c.x() + s * 0.6, c.y() - s * 0.15), QPointF(c.x() + s * 0.02, c.y() - s * 0.15)])
 
 
 class HoverHint(QWidget):

@@ -265,14 +265,14 @@ class LlmPlanner:
         self.fallbacks_used: list[str] = []
         self.model_used = False
 
-    def _complete(self, user: str, schema: dict) -> object:
+    def _complete(self, user: str, schema: dict, max_tokens: int = 200, system: str = SYSTEM_PROMPT) -> object:
         response = requests.post(
             f"{self.base_url}/v1/chat/completions",
             json={
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}],
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "temperature": config.TEMPERATURE,
                 "seed": config.SEED,
-                "max_tokens": 200,
+                "max_tokens": max_tokens,
                 "response_format": {"type": "json_schema", "json_schema": {"name": "out", "schema": schema, "strict": True}},
                 "chat_template_kwargs": {"enable_thinking": False},
             },
@@ -342,6 +342,87 @@ class LlmPlanner:
 
     def next_action(self, state: PlannerState) -> PlannedAction:
         return self.fallback.next_action(state)
+
+    def plan_steps(self, request: str) -> list[str] | None:
+        """Split a request the rules can't read into plain commands ('open Outlook'). The caller checks every
+        command with the same rules as the user's own words, so the model can't add new kinds of action."""
+        if not self.ensure_server():
+            return None
+        self.model_used = True
+        try:
+            raw = self._complete(PLAN_PROMPT.format(request=request), PLAN_SCHEMA, max_tokens=PLAN_MAX_TOKENS,
+                                 system=PLAN_SYSTEM)
+        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+            log.warning("planner could not split the request: %s", error)
+            return None
+        items = raw.get("steps") if isinstance(raw, dict) else None
+        if not isinstance(items, list):
+            return None
+        commands = [command_from_plan(item) for item in items[:MAX_PLAN_ITEMS] if isinstance(item, dict)]
+        return [c for c in commands if c]
+
+
+PLAN_SYSTEM = "You plan the steps a desktop agent takes for a request. You never see the screen. Answer as JSON."
+PLAN_MAX_TOKENS = 400
+MAX_PLAN_ITEMS = 6
+PLAN_KINDS = ["open_app", "open_website", "web_search", "click", "double_click", "right_click", "type", "press_key",
+              "scroll", "window"]
+PLAN_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["steps"],
+    "properties": {"steps": {"type": "array", "maxItems": MAX_PLAN_ITEMS, "items": {
+        "type": "object", "additionalProperties": False, "required": ["do", "what", "text"],
+        "properties": {"do": {"type": "string", "enum": PLAN_KINDS}, "what": {"type": "string"},
+                       "text": {"type": "string"}}}}},
+}
+PLAN_PROMPT = (
+    "Turn the request into steps for a desktop agent. Step types: "
+    "open_app (what = app or folder name); open_website (what = web address); "
+    "web_search (what = site such as youtube, amazon or wikipedia, or empty for Google; text = what to search for); "
+    "click / double_click / right_click (what = the exact text written on the button, link or icon); "
+    "type (what = the box to type in, or empty for where the cursor is; text = the exact words to type); "
+    "press_key (what = enter, tab or a shortcut like ctrl+s); scroll (what = up or down); "
+    "window (what = window name; text = close, minimize, maximize or switch to). "
+    "Use as few steps as possible, at most 6, and prefer open_app, open_website and web_search over clicking. "
+    "Never invent passwords, codes, card numbers or personal details. If the request needs something the user "
+    "did not give, or can't be done with these steps, return no steps.\n"
+    "Examples: 'find a cat video' -> web_search youtube 'cat video'. 'check my email' -> open_app 'Outlook'. "
+    "'log in to gmail' -> open_website 'mail.google.com'. 'make a new document in Word' -> open_app 'Word', "
+    "click 'Blank document'.\nRequest: {request!r}"
+)
+
+
+def _quote(text: str) -> str:
+    text = text.strip()
+    return f"'{text}'" if '"' in text else f'"{text}"'
+
+
+def command_from_plan(item: dict) -> str:
+    """One model step as the words a user would type, for the rules to check."""
+    kind, what, text = item.get("do"), str(item.get("what", "")).strip(), str(item.get("text", "")).strip()
+    if kind == "open_app" and what:
+        return f"open {what}"
+    if kind == "open_website" and what:
+        return f"go to {what}"
+    if kind == "web_search" and text:
+        return f"search {what} for {_quote(text)}" if what else f"search the web for {_quote(text)}"
+    if kind in ("click", "double_click", "right_click") and what:
+        verb = {"click": "click", "double_click": "double-click", "right_click": "right-click"}[kind]
+        return f"{verb} {_quote(what)}"
+    if kind == "type" and text:
+        if not what:
+            return f"type {_quote(text)}"
+        box = what if re.search(r"\b(?:box|field|bar|input|area)$", what, re.IGNORECASE) else f"{what} box"
+        return f"type {_quote(text)} in the {box}"
+    if kind == "press_key" and what:
+        return f"press {what}"
+    if kind == "scroll":
+        return f"scroll {what.lower() if what.lower() in ('up', 'down') else 'down'}"
+    if kind == "window" and what:
+        action = text.lower() if text.lower() in ("close", "minimize", "maximize", "switch to") else "switch to"
+        return f"{action} {what}"
+    return ""
 
 
 def enforce_stop(vision: dict, planned: PlannedAction) -> PlannedAction:

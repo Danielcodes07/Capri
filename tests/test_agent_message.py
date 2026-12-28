@@ -6,6 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from assistant import live_agent  # noqa: E402
 from assistant.live_agent import AgentThread, outcome_message  # noqa: E402
+from core.intent import assess  # noqa: E402
 
 PLANNER_TEXT = "The vision report explicitly states 'decision': 'stop'. According to the rules, answer action=stop."
 
@@ -48,6 +49,24 @@ def test_multi_step_stop_says_how_far_it_got():
     assert outcome_message({"status": "done", "step_index": 2, "step_total": 2}) == "**Done.**"
 
 
+def test_finished_steps_say_what_they_did():
+    assert outcome_message({"status": "done", "label": "Downloads", "action": "click"}) == "**Clicked “Downloads”.**"
+    assert outcome_message({"status": "done", "say": "Opened youtube.com."}) == "**Opened youtube.com.**"
+    assert outcome_message({"status": "done", "step_index": 2, "step_total": 2,
+                            "says": ["Opened Notepad.", "Typed it into “Untitled - Notepad”."]}) == \
+        "**Done.** Opened Notepad. Typed it into “Untitled - Notepad”."
+
+
+def test_cancelled_and_window_problems_are_plain():
+    assert outcome_message({"status": "stop", "declined": True}) == "**Cancelled.** Nothing was done."
+    message = outcome_message({"status": "stop", "say": "I couldn't find an open window called “Paint”. Open now: “A”."})
+    assert message == "**I couldn't find an open window called “Paint”.** Open now: “A”."
+    assert "couldn't see the text" in outcome_message(
+        {"status": "stop", "typed": True, "steps": 2, "vision": {"decision": "after_action", "effect_confirmed": False}})
+    assert outcome_message({"status": "unsupported", "text": "**I couldn't work out steps for that.**"}) == \
+        "**I couldn't work out steps for that.**"
+
+
 class FakeSignal:
     def __init__(self):
         self.sent = []
@@ -64,33 +83,54 @@ class FakeLive:
         ready.set()
         self.assistant = type("Assistant", (), {"starter": type("S", (), {"is_ready": ready})(), "models": None,
                                                 "settings": {"agent_save_screenshots": False}})()
-        self.capture_without_ui = self.approve = None
+        self.capture_without_ui = self.approve = self.launcher = self.windows = None
+        self.work_window = self.focus_check = lambda: None
+
+    def record_window(self):
+        pass
+
+    def full_control(self):
+        return False
 
 
-def run_steps(monkeypatch, steps, statuses):
+def run_steps(monkeypatch, tmp_path, goal, statuses):
     goals = []
 
-    def fake_run_goal(goal, folder, *args, **kwargs):
-        goals.append(goal)
+    def fake_run(target):
+        goals.append(target)
         return {"status": statuses[len(goals) - 1], "steps": 1}
 
-    monkeypatch.setattr(live_agent, "run_goal", fake_run_goal)
+    monkeypatch.setattr(live_agent, "run_goal", lambda goal, folder, *a, **k: fake_run(goal))
+    monkeypatch.setattr(live_agent, "run_direct", lambda step, desk, logger: fake_run(step.describe()))
     monkeypatch.setattr(live_agent, "RealExecutor", lambda: object())
     monkeypatch.setattr(live_agent, "STEP_PAUSE_S", 0)
+    monkeypatch.setattr(live_agent.config, "RUNS_DIR", tmp_path)
     live = FakeLive()
-    AgentThread(live, steps).run()
+    AgentThread(live, assess(goal).steps).run()
     return goals, live.bridge.finished.sent[-1], live.bridge.progress.sent
 
 
-def test_steps_run_in_order_until_all_done(monkeypatch):
-    goals, outcome, progress = run_steps(monkeypatch, ["Open File Explorer", "click Downloads"], ["done", "done"])
+def test_steps_run_in_order_until_all_done(monkeypatch, tmp_path):
+    goals, outcome, progress = run_steps(monkeypatch, tmp_path, "Open File Explorer and then click Downloads", ["done", "done"])
     assert goals == ["Open File Explorer", "click Downloads"]
     assert outcome["status"] == "done" and outcome["step_index"] == 2 and outcome["step_total"] == 2
     assert progress and "step 2 of 2" in progress[0]
 
 
-def test_a_failed_step_stops_the_rest(monkeypatch):
-    goals, outcome, _ = run_steps(monkeypatch, ["Open Word", "click Blank document", "click File"],
+def test_a_failed_step_stops_the_rest(monkeypatch, tmp_path):
+    goals, outcome, _ = run_steps(monkeypatch, tmp_path, "click Word, then click Blank document, then click File",
                                   ["done", "stop", "done"])
-    assert goals == ["Open Word", "click Blank document"]
+    assert goals == ["click Word", "click Blank document"]
     assert outcome["status"] == "stop" and outcome["step_index"] == 2
+
+
+def test_an_app_that_is_not_installed_is_looked_for_on_screen(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(live_agent.config, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(live_agent, "run_direct", lambda step, desk, logger: {"status": "unresolved"})
+    monkeypatch.setattr(live_agent, "run_goal", lambda goal, folder, *a, **k: calls.append(goal) or {"status": "done"})
+    monkeypatch.setattr(live_agent, "RealExecutor", lambda: object())
+    live = FakeLive()
+    AgentThread(live, assess("open Fooapp").steps).run()
+    assert calls == ["open Fooapp"]
+    assert live.bridge.finished.sent[-1]["status"] == "done"

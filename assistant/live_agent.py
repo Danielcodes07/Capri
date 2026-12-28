@@ -1,46 +1,45 @@
-"""Live agent mode: the benchmark loop acting on the user's own screen, behind safety rules.
+"""Live agent mode: Capri acts on the user's own screen, behind safety rules.
 
-- Started only from the pop-up's Agent toggle; a normal question never clicks.
-- Highlights the chosen element and waits for Enter (approve) or Esc (cancel).
-  "ask every step" (default) or "risky only"; risky goals always ask.
-- No answer before the timeout = cancel. Never auto-approves.
-- Esc, the stop hotkey, the Stop button or the pyautogui corner failsafe stop it.
+- Started only from the pop-up's Agent toggle; a normal question never acts.
+- Ask every step (default): each action is described (and highlighted on screen when it has a place) and waits for
+  Enter (approve) or Esc (cancel). Full control: acts without asking, except sign-ins, passwords, payments,
+  sending, deleting and installing, which always ask.
+- No answer before the timeout = cancel. Never auto-approves a sensitive step.
+- Esc, the stop hotkey, the Stop button or the pyautogui corner failsafe stop it, even partway through typing.
+- Typing only happens while the intended app is in front, never into Capri. Passwords are never shown or logged.
 - STOP from VisionPsy2 always wins. Logs go to runs/live/ (screenshot saving can be turned off).
 """
 from __future__ import annotations
 
 import logging
-import re
 import threading
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from agent.loop import AgentConfig
+from agent.direct import Desk, run_direct
+from agent.loop import AgentConfig, Approval, Typing
 from agent.runner import run_goal
 from assistant import theme
 from core import config
 from core.actions import RealExecutor
-from core.intent import assess
+from core.intent import CAPABILITY, EXAMPLES, Step, assess, assess_steps, field_targets
+from core.launcher import Launcher
+from core.logging_utils import RunLogger
 from core.marks import Box
+from core.planner import LlmPlanner
 from core.screen import Capture, capture
+from core.windows import WindowError, WindowInfo, Windows
 
 log = logging.getLogger("capri.live")
 
-RISKY_WORDS = re.compile(
-    r"\b(pay|payment|purchase|buy|order|checkout|delete|remove|erase|trash|empty|send|email|e-mail|message|post|"
-    r"password|passcode|pin|security|account|bank|transfer|install|uninstall|rename|move|format|settings?|"
-    r"personal|credit|card|sign out|log out)\b", re.IGNORECASE)
 LIVE_MAX_STEPS = 6
 LIVE_TIMEOUT_S = 300
 STEP_PAUSE_S = 0.4
 MAX_LABEL_IN_MESSAGE = 40
-
-
-def is_risky(goal: str) -> bool:
-    return bool(RISKY_WORDS.search(goal))
 
 
 class Highlight(QWidget):
@@ -75,16 +74,27 @@ class Highlight(QWidget):
 class UiBridge(QObject):
     hide_ui = Signal()
     show_ui = Signal()
-    ask_approval = Signal(str, object, object)
+    ask_approval = Signal(object)
     progress = Signal(str)
     finished = Signal(dict)
 
 
+def plan_heading(steps: list[Step], full_control: bool) -> str:
+    if len(steps) == 1:
+        text = f"**Agent:** {steps[0].describe()}"
+    else:
+        text = f"**Agent:** {len(steps)} steps\n\n" + "\n".join(f"{i}. {s.describe()}" for i, s in enumerate(steps, 1))
+    if full_control:
+        text += "\n\nFull control is on: I'll only stop to ask before sign-ins, payments, sending or deleting."
+    return text
+
+
 class AgentThread(QThread):
-    def __init__(self, live: "LiveAgent", steps: list[str]):
+    def __init__(self, live: "LiveAgent", steps: list[Step] | None, goal: str = ""):
         super().__init__()
         self.live = live
-        self.steps = steps
+        self.steps = steps   # None: ask the planner model to split `goal` into steps first
+        self.goal = goal
 
     def run(self) -> None:
         live = self.live
@@ -96,29 +106,57 @@ class AgentThread(QThread):
         except Exception as error:
             live.bridge.finished.emit({"status": "error", "reason": f"cannot control the mouse: {error}"})
             return
+        steps = self.steps
+        if steps is None:
+            steps, reply = live.plan(self.goal)
+            if steps is None:
+                live.bridge.finished.emit({"status": "unsupported", "text": reply})
+                return
+            live.bridge.progress.emit(plan_heading(steps, live.full_control()) + "\n\nWorking…")
+        desk = Desk(launcher=live.launcher, windows=live.windows, executor=executor,
+                    capture_screen=live.capture_without_ui, approve=live.approve,
+                    should_stop=live.stop_flag.is_set, work_window=live.work_window)
         run_folder = time.strftime("%Y%m%d-%H%M%S")
-        total = len(self.steps)
+        total = len(steps)
         outcome: dict = {}
-        for index, step in enumerate(self.steps, start=1):
+        says: list[str] = []
+        index, step = 0, steps[0]
+        for index, step in enumerate(steps, start=1):
             if live.stop_flag.is_set():
                 outcome = {"status": "interrupted"}
                 break
             if index > 1:
-                time.sleep(STEP_PAUSE_S)  # let a menu or window finish appearing before looking again
-                live.bridge.progress.emit(f"**Agent:** step {index} of {total}: {step}\n\nLooking at the screen…")
+                time.sleep(STEP_PAUSE_S)  # let a menu or window finish appearing before the next step
+                live.bridge.progress.emit(f"**Agent:** step {index} of {total}: {step.describe()}\n\nWorking…")
             folder = config.RUNS_DIR / "live" / (run_folder if total == 1 else f"{run_folder}-step{index}")
-            outcome = run_goal(
-                step, folder, live.assistant.models, executor,
-                capture_screen=live.capture_without_ui, approve=live.approve,
-                should_stop=live.stop_flag.is_set,
-                save_images=bool(live.assistant.settings.get("agent_save_screenshots", True)),
-                settings=AgentConfig(max_steps=LIVE_MAX_STEPS, timeout_s=LIVE_TIMEOUT_S),
-            )
+            outcome = self._run_step(step, folder, executor, desk)
             outcome["folder"] = str(folder)
+            live.record_window()
             if outcome.get("status") != "done":
                 break
-        outcome.update(step_index=index, step_total=total, step_goal=step)
+            says.append(done_sentence(outcome))
+        outcome.update(step_index=index, step_total=total, step_goal=step.describe(), says=says)
         live.bridge.finished.emit(outcome)
+
+    def _run_step(self, step: Step, folder: Path, executor, desk: Desk) -> dict:
+        live = self.live
+        save = bool(live.assistant.settings.get("agent_save_screenshots", True))
+        on_screen = dict(capture_screen=live.capture_without_ui, approve=live.approve, should_stop=live.stop_flag.is_set,
+                         save_images=save, settings=AgentConfig(max_steps=LIVE_MAX_STEPS, timeout_s=LIVE_TIMEOUT_S),
+                         sensitive=step.sensitive)
+        if step.kind == "click":
+            return run_goal(step.target, folder, live.assistant.models, executor, **on_screen)
+        if step.kind == "type" and step.target:
+            goal = "click " + field_targets(step.target)[0]
+            return run_goal(goal, folder, live.assistant.models, executor, typing=Typing(step.text, step.enter, step.secret),
+                            focus_check=live.focus_check, **on_screen)
+        outcome = run_direct(step, desk, RunLogger(folder, save_images=save))
+        if outcome.get("status") == "unresolved":  # not an installed app: look for its icon on screen
+            live.bridge.progress.emit(f"**Agent:** {step.describe()}\n\nIt isn't in the Start menu, so I'm looking "
+                                      "for it on the screen…")
+            return run_goal(step.target, folder.with_name(folder.name + "-screen"), live.assistant.models, executor,
+                            **on_screen)
+        return outcome
 
 
 class LiveAgent:
@@ -134,35 +172,55 @@ class LiveAgent:
         self.bridge.finished.connect(self._finished)
         self.highlight = Highlight()
         self.thread: AgentThread | None = None
+        self.launcher = Launcher()
+        self.launcher.warm_up()
+        self.windows = Windows()
+        self.last_window: WindowInfo | None = None
         self._ui_hidden = threading.Event()
         self._backdrop = None  # latest UI-free screenshot, shown through the pop-up's liquid glass
         self._decision = threading.Event()
         self._approved = False
         self.awaiting = False
-        self.risky_goal = False
 
     def is_running(self) -> bool:
         return self.thread is not None and self.thread.isRunning()
+
+    def full_control(self) -> bool:
+        return self.assistant.settings.get("agent_confirm") == "full_control"
 
     def start(self, goal: str) -> None:
         if self.is_running():
             return
         assessment = assess(goal)
         self.popup.clear_input()
-        if not assessment.supported:
+        can_plan = assessment.needs_model and getattr(self.assistant.models, "planner", None) is not None
+        if not assessment.supported and not can_plan:
             self.popup.show_message(assessment.text())
             return
         self.stop_flag.clear()
-        self.risky_goal = is_risky(goal)
+        self.last_window = None
+        self.popup.setAttribute(Qt.WA_ShowWithoutActivating, True)  # the app being worked on keeps the focus
         self.popup.set_agent_running(True)
         self.popup.set_thinking(True)
-        steps = assessment.steps
-        heading = (f"**Agent:** {goal}" if len(steps) == 1
-                   else f"**Agent:** {len(steps)} steps. Step 1: {steps[0]}")
-        self.popup.show_message(heading + "\n\nLooking at the screen…"
-                                + ("\n\nThis looks like a risky task, so every action needs your approval." if self.risky_goal else ""))
-        self.thread = AgentThread(self, steps)
+        if assessment.supported:
+            self.popup.show_message(plan_heading(assessment.steps, self.full_control()) + "\n\nWorking…")
+            self.thread = AgentThread(self, assessment.steps)
+        else:
+            self.popup.show_message("**Agent:** working out the steps…")
+            self.thread = AgentThread(self, None, goal)
         self.thread.start()
+
+    def plan(self, goal: str) -> tuple[list[Step] | None, str]:
+        """Ask the planner model to split a request the rules couldn't read; check its steps with the rules."""
+        models = self.assistant.models
+        planner = LlmPlanner(ensure_server=models.ensure_planner)
+        commands = planner.plan_steps(goal)
+        if not commands:
+            return None, f"**I couldn't work out steps for that.** {CAPABILITY}\n\n{EXAMPLES}"
+        assessment = assess_steps(goal, commands, from_model=True)
+        if not assessment.supported:
+            return None, assessment.text()
+        return assessment.steps, ""
 
     def stop(self) -> None:
         self.stop_flag.set()
@@ -194,6 +252,37 @@ class LiveAgent:
         finally:
             self.bridge.show_ui.emit()
 
+    def work_window(self) -> WindowInfo | None:
+        """Where typing and keys go: the window the agent last worked in, else the one in front when Capri opened,
+        else the front-most window."""
+        try:
+            windows = self.windows.list()
+        except WindowError:
+            return None
+        by_handle = {w.handle: w for w in windows}
+        for candidate in (self.last_window, getattr(self.assistant, "front_window", None)):
+            if candidate is not None and candidate.handle in by_handle:
+                return by_handle[candidate.handle]
+        return windows[0] if windows else None
+
+    def record_window(self) -> None:
+        try:
+            active = self.windows.active()
+        except WindowError:
+            return
+        if active is not None:
+            self.last_window = active
+
+    def focus_check(self) -> str | None:
+        """Before typing into a clicked box: refuse if Capri has the focus or it can't be checked."""
+        try:
+            active = self.windows.active()
+        except WindowError:
+            return "I can't check which window has the focus on this computer, so I didn't type anything."
+        if active is None:
+            return "Capri's window had the focus, so I didn't type anything."
+        return None
+
     def _hide_ui(self) -> None:
         self.highlight.hide()
         self.assistant.pulse.stop()
@@ -208,27 +297,30 @@ class LiveAgent:
             self.popup.setWindowOpacity(1.0)
             self.popup.show()
 
-    def approve(self, action: str, box: Box, shot: Capture) -> bool:
+    def approve(self, request: Approval) -> bool:
         if self.stop_flag.is_set():
             return False
-        always_ask = self.risky_goal or action in ("right_click",)
-        if self.assistant.settings.get("agent_confirm") == "risky_only" and not always_ask:
+        if self.full_control() and not request.sensitive:
             return True
         self._decision.clear()
         self._approved = False
-        self.bridge.ask_approval.emit(action, box, shot)
+        self.bridge.ask_approval.emit(request)
         timeout = float(self.assistant.settings.get("agent_approval_timeout_s", 30))
         answered = self._decision.wait(timeout)
         self.awaiting = False
         self.highlight.hide()
         return answered and self._approved and not self.stop_flag.is_set()
 
-    def _show_approval(self, action: str, box: Box, shot: Capture) -> None:
+    def _show_approval(self, request: Approval) -> None:
         self.awaiting = True
-        self.highlight.show_box(box, shot)
+        if request.box is not None and request.shot is not None:
+            self.highlight.show_box(request.box, request.shot)
+        lines = [f"**{request.summary}?**" + (" (highlighted)" if request.box is not None else "")]
+        if request.sensitive and self.full_control():
+            lines.append(f"This is {request.sensitive}, so I always ask, even with full control.")
+        lines.append("Press **Enter** to approve or **Esc** to cancel. No answer cancels it.")
         self.popup.set_thinking(False)
-        self.popup.show_message(f"**Approve this {action.replace('_', ' ')}?** The highlighted element will be clicked.\n\n"
-                                "Press **Enter** to approve or **Esc** to cancel. No answer cancels it.")
+        self.popup.show_message("\n\n".join(lines))
         self.popup.setWindowOpacity(1.0)
         self.popup.show()
         self.popup._take_focus()
@@ -240,19 +332,48 @@ class LiveAgent:
     def _finished(self, outcome: dict) -> None:
         self.awaiting = False
         self.highlight.hide()
+        self.popup.setAttribute(Qt.WA_ShowWithoutActivating, False)
         self.popup.set_agent_running(False)
         self.popup.set_thinking(False)
         self.popup.show_message(outcome_message(outcome))
         self.popup.open()
 
 
+def _quoted_label(outcome: dict) -> str:
+    label = str(outcome.get("label") or "").strip()
+    return f"“{label}”" if label and len(label) <= MAX_LABEL_IN_MESSAGE else ""
+
+
+def done_sentence(outcome: dict) -> str:
+    """What a finished step did, in one plain sentence."""
+    if outcome.get("say"):
+        return str(outcome["say"])
+    label = _quoted_label(outcome)
+    if outcome.get("typed"):
+        return f"Typed it into {label}." if label else "Typed it."
+    if label:
+        verb = {"double_click": "Opened", "right_click": "Right-clicked"}.get(str(outcome.get("action")), "Clicked")
+        return f"{verb} {label}."
+    return "Done."
+
+
+def _bold_first(text: str) -> str:
+    head, sep, tail = text.partition(". ")
+    return f"**{head}{'.' if sep else ''}**" + (f" {tail}" if tail else "")
+
+
 def outcome_message(outcome: dict) -> str:
     """A short, plain summary of how an agent run ended."""
+    if outcome.get("text"):
+        return str(outcome["text"])
     index, total = outcome.get("step_index", 1), outcome.get("step_total", 1)
+    status = outcome.get("status")
+    if status == "done" and total > 1:
+        says = [s for s in outcome.get("says", []) if s and s != "Done."]
+        return "**Done.**" + (" " + " ".join(says) if says else "")
     message = _step_message(outcome, first_step=index == 1)
-    if total > 1 and outcome.get("status") != "done" and index > 1:
-        finished = index - 1
-        message = f"Finished {finished} of {total} steps. " + message
+    if total > 1 and status != "done" and index > 1:
+        message = f"Finished {index - 1} of {total} steps. " + message
     return message
 
 
@@ -260,14 +381,20 @@ def _step_message(outcome: dict, first_step: bool) -> str:
     status = outcome.get("status")
     vision = outcome.get("vision") or {}
     nothing_clicked = " Nothing was clicked." if first_step and outcome.get("steps") == 1 else ""
-    label = str(outcome.get("label") or "").strip()
+    if outcome.get("declined"):
+        return "**Cancelled.**" + (" Nothing was done." if first_step else "")
     if status == "done":
-        return "**Done.**"
+        sentence = done_sentence(outcome)
+        return "**Done.**" if sentence == "Done." else f"**{sentence}**"
     if status == "stop":
+        if outcome.get("say"):
+            return _bold_first(str(outcome["say"]))
         if vision.get("decision") == "after_action":
+            if outcome.get("typed"):
+                return "**I typed it, but I couldn't see the text in the box.** Check it before going on."
             return "**Stopped.** I couldn't confirm the last step worked."
         if vision.get("reason") == "not_found":
-            what = f"“{label}”" if label and len(label) <= MAX_LABEL_IN_MESSAGE else "that"
+            what = _quoted_label(outcome) or "that"
             return (f"**I couldn't find {what} on the screen.**{nothing_clicked} "
                     "Make sure it's visible, or use the exact text shown on or under it.")
         if vision.get("reason") == "ambiguous":

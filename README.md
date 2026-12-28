@@ -1,6 +1,6 @@
 # Capri
 
-A screen assistant and computer-use agent that runs entirely on your own computer. Press a hotkey and ask about anything on your screen, or give it a goal and let it click for you. VisionPsy2 does all the screen reading, offline.
+A screen assistant and computer-use agent that runs entirely on your own computer. Press a hotkey and ask about anything on your screen, or give it a goal and let it do it for you. VisionPsy2 does all the screen reading, offline.
 
 Benchmark results: [RESULTS.md](RESULTS.md)
 
@@ -28,7 +28,7 @@ If a download is interrupted, run setup again; it resumes and skips anything alr
 
 | Flag | Effect |
 |---|---|
-| `--skip-planner` | Skip the 1.3 GB planner model. It is only used for agent requests that describe an item instead of naming it; without it, the built-in rules are used |
+| `--skip-planner` | Skip the 1.3 GB planner model. It is only used for agent requests the built-in rules can't read ("check my email", "the program I use for budgets"); without it, Capri asks you to rephrase those |
 | `--skip-voice` | Skip the speech-to-text model |
 | `--check-only` | Verify the install without changing anything |
 | `--force` | Redo everything |
@@ -57,13 +57,27 @@ On macOS or Linux, if double-clicking does nothing, run `chmod +x start.command 
 
 **Images and PDFs.** Click **+**, drag a file onto the pop-up, or paste an image with Ctrl+V. For a PDF with selectable text, Capri reads the text of its first pages (up to about 12,000 characters); for a scanned PDF it reads the first 3 pages as images. The label shows which pages are included.
 
-**Agent mode.** Click the agent button at the top right of the pop-up and type a goal, for example `Approve invoice INV-1042 for Northwind Traders`, `Open Word` or `Click the Submit button`. Everyday phrasing works too ("can you open the Word app for me?", "open my browser"); it works best when the request includes the text shown on or under the item.
-- It can click, double-click and right-click, and chain up to 4 steps (`Open File Explorer, then click Downloads`).
-- It can't type, press keys, scroll or drag yet. If you ask for one of those, it says so and suggests what it can do instead.
-- Capri outlines the element it plans to click and waits for you: **Enter** approves, **Esc** cancels.
-- If you don't answer within 30 seconds, nothing is clicked.
-- It stops instead of guessing when the target is missing or appears more than once.
-- **Emergency stop:** Esc, the stop button, **Ctrl+Alt+Esc**, or move the mouse into a screen corner.
+**Agent mode.** Click the agent button at the top right of the pop-up and say what you want done in everyday words. Capri picks the quickest sure way: apps, folders and websites open directly, and only things that must be found on screen are looked for by VisionPsy2.
+
+| You can say | What happens |
+|---|---|
+| `open Word`, `open my Downloads`, `open the Recycle Bin` | Opens it directly (or switches to it if it's already open). Anything not in the Start menu is looked for on screen |
+| `go to youtube.com`, `open github.com in Chrome` | Opens the address in your browser (http and https only) |
+| `search YouTube for lo-fi music`, `google best laptops 2026`, `play bohemian rhapsody` | Opens the search results directly |
+| `click Submit`, `Approve invoice INV-1042 for Northwind Traders` | Finds it on screen and clicks it |
+| `type "hello" in the search box`, `type hello in Notepad` | Finds the box (or brings the window forward), types, and checks the text is there |
+| `press enter`, `save`, `undo`, `open a new tab`, `go back`, `refresh the page` | Presses Enter, Tab, arrow keys or an everyday shortcut |
+| `scroll down`, `scroll to the bottom` | Scrolls the window you're working in |
+| `close Notepad`, `minimise Chrome`, `switch to Excel`, `show the desktop` | Acts on that window |
+
+- Steps can be chained, up to 6: `open Notepad, type "hello" and press enter`. Capri merges steps where it can, for example a click on a box followed by typing.
+- Requests the rules can't read ("check my email") are split into steps by the planner model, then checked by the same rules.
+- It doesn't drag, shut down the computer, write emails for you, or press keys that close, lock or delete things (Alt+F4, Delete, Esc). If you ask, it says so and suggests something it can do.
+- **Ask every step** (default): Capri describes each action, outlines the element when it has one, and waits: **Enter** approves, **Esc** cancels. No answer within 30 seconds cancels it.
+- **Full control:** click the lightning button next to the agent button (or use the tray menu). Capri then acts without asking, **except** for sign-ins, passwords, payments, sending or posting, and deleting or installing, which always ask.
+- Typing only happens while the intended app is in front, never into Capri. Passwords are shown as their length and never written to the logs.
+- It stops instead of guessing when the target is missing, appears more than once, or an action can't be confirmed.
+- **Emergency stop:** Esc, the stop button, **Ctrl+Alt+Esc**, or move the mouse into a screen corner. Typing stops partway too.
 
 Agent-mode screenshots stay on your computer in `runs/live/`. Delete them with `python scripts/clear_live.py`.
 
@@ -77,7 +91,7 @@ Settings live in `config/settings.json`. Some can also be changed from the tray 
 | `stop_hotkey` | `<ctrl>+<alt>+<esc>` | Emergency stop for agent mode |
 | `edge_pulse` | `true` | Glow around the screen edges when the pop-up opens |
 | `liquid_glass` | `true` | Pop-up background bends the screen behind it like water; `false` uses a plain dark panel |
-| `agent_confirm` | `every_step` | `every_step`, or `risky_only` (payments, deleting, sending and passwords always ask) |
+| `agent_confirm` | `every_step` | `every_step`, or `full_control` (sign-ins, passwords, payments, sending and deleting always ask) |
 | `agent_save_screenshots` | `true` | Keep agent-mode screenshots in `runs/live/` |
 | `send_full_screen_with_selection` | `true` | Send the full screen along with a circled area |
 

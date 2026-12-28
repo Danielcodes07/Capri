@@ -15,6 +15,18 @@ from core.screen import Capture
 ActionKind = Literal["click", "double_click", "right_click", "type", "key", "scroll"]
 MOVE_SECONDS = 0.25
 SETTLE_SECONDS = 0.5
+TYPE_CHUNK = 12          # characters between stop checks
+TYPE_INTERVAL_S = 0.02
+PASTE_SETTLE_S = 0.15
+TYPABLE = set(map(chr, range(32, 127))) | {"\n", "\t"}
+
+
+def type_text(executor: "Executor", text: str, should_stop) -> None:
+    """Type in short pieces so Esc or the stop hotkey can end it partway."""
+    for start in range(0, len(text), TYPE_CHUNK):
+        if should_stop():
+            raise CapriError(Code.INTERRUPTED, "stop requested while typing")
+        executor.perform("type", None, None, None, text=text[start:start + TYPE_CHUNK])
 
 
 @dataclass(frozen=True)
@@ -69,6 +81,23 @@ class RealExecutor:
             primary = next((m for m in grabber.monitors[1:] if m["left"] == 0 and m["top"] == 0), None)
         return logical, (primary["width"], primary["height"]) if primary else None  # type: ignore[return-value]
 
+    def _paste(self, text: str) -> None:
+        """Accents and other alphabets can't be typed key by key everywhere: paste them, then put back the
+        clipboard's previous text."""
+        import sys
+
+        import pyperclip
+
+        try:
+            previous = pyperclip.paste()
+        except pyperclip.PyperclipException:
+            previous = None
+        pyperclip.copy(text)
+        self._gui.hotkey("command" if sys.platform == "darwin" else "ctrl", "v")
+        time.sleep(PASTE_SETTLE_S)
+        if previous is not None:
+            pyperclip.copy(previous)
+
     def perform(self, kind: ActionKind, capture: Capture | None, px: int | None, py: int | None, text: str = "") -> ScreenPoint | None:
         gui = self._gui
         point = None
@@ -88,7 +117,11 @@ class RealExecutor:
                 else:
                     gui.scroll(int(text or "-5"))
             elif kind == "type":
-                gui.typewrite(text, interval=0.02)
+                if set(text) <= TYPABLE:
+                    gui.typewrite(text, interval=TYPE_INTERVAL_S)
+                else:
+                    self._paste(text)
+                return None  # typing is checked once at the end, not after each piece
             elif kind == "key":
                 gui.hotkey(*[k.strip() for k in text.split("+") if k.strip()])
             time.sleep(SETTLE_SECONDS)

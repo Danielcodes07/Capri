@@ -63,6 +63,16 @@ def tray_icon() -> QIcon:
     return QIcon(pixmap)
 
 
+def front_window():
+    try:
+        from core.windows import Windows
+
+        return Windows().active()
+    except Exception as error:  # noqa: BLE001 (no window control on this system)
+        log.debug("could not read the front window: %s", error)
+        return None
+
+
 class HotkeyBridge(QObject):
     toggle = Signal()
     stop = Signal()
@@ -86,6 +96,7 @@ class Assistant(QObject):
         self.full_screen: Image.Image | None = None
         self.worker: AnswerWorker | None = None
         self.agent = None
+        self.front_window = None  # the window in front when Capri opened: where agent typing and keys go
         self._wire_popup()
         self.bridge = HotkeyBridge()
         self.bridge.toggle.connect(self.toggle)
@@ -112,6 +123,9 @@ class Assistant(QObject):
         p.image_pasted.connect(lambda img: self.use_images([qimage_to_pil(img)], "Using: pasted image"))
         p.stop_requested.connect(self.emergency_stop)
         p.approve_requested.connect(lambda: self.agent is not None and self.agent.approve_current())
+        p.agent_toggled.connect(self._agent_mode_changed)
+        p.full_control_toggled.connect(self.set_full_control)
+        p.set_full_control(self.settings.get("agent_confirm") == "full_control")
         p.position_saved.connect(lambda anchor: user_settings.save({"popup_position": list(anchor) if anchor else None}))
         stored = self.settings.get("popup_position")
         if isinstance(stored, list) and len(stored) == 2:
@@ -129,6 +143,11 @@ class Assistant(QObject):
         self.pulse_action.setChecked(bool(self.settings.get("edge_pulse", True)))
         self.pulse_action.toggled.connect(lambda on: user_settings.save({"edge_pulse": on}))
         menu.addAction(self.pulse_action)
+        self.full_control_action = QAction("Agent full control (still asks for sign-ins and payments)", menu,
+                                           checkable=True)
+        self.full_control_action.setChecked(self.settings.get("agent_confirm") == "full_control")
+        self.full_control_action.toggled.connect(self.set_full_control)
+        menu.addAction(self.full_control_action)
         menu.addAction("Change hotkey…", self.change_hotkey)
         menu.addAction("Reset pop-up position", self.popup.reset_position)
         menu.addSeparator()
@@ -191,6 +210,7 @@ class Assistant(QObject):
         if self.popup.isVisible():
             self.popup._take_focus()
             return
+        self.front_window = front_window()
         try:
             shot = capture()
             self.full_screen = shot.image
@@ -352,6 +372,19 @@ class Assistant(QObject):
             self.popup.show_message(str(error))
             return
         self.use_images(loaded.images, loaded.label, loaded.note, text=loaded.text, thumbnail=loaded.thumbnail)
+
+    def _agent_mode_changed(self, on: bool) -> None:
+        from assistant.live_agent import LiveAgent
+
+        if on and self.agent is None:
+            self.agent = LiveAgent(self)  # starts reading the app list now, so the first "open …" is quick
+
+    def set_full_control(self, on: bool) -> None:
+        self.settings = user_settings.save({"agent_confirm": "full_control" if on else "every_step"})
+        self.popup.set_full_control(on)
+        action = getattr(self, "full_control_action", None)
+        if action is not None and action.isChecked() != on:
+            action.setChecked(on)
 
     def run_agent(self, goal: str) -> None:
         from assistant.live_agent import LiveAgent

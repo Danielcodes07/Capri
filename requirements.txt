@@ -16,6 +16,10 @@ PySide6_Essentials==6.12.1
 pynput==1.8.2
 pypdfium2==5.16.1
 
+# Agent: list, focus, minimise, maximise and close windows; paste text that can't be typed key by key
+PyWinCtl==0.4.1
+pyperclip==1.11.0
+
 # Voice (speech-to-text, mic capture)
 faster-whisper==1.2.1
 av==19.1.0

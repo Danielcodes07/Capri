@@ -22,7 +22,8 @@ DEFAULTS: dict[str, Any] = {
     "shortcut_created": False,
 }
 
-ALLOWED_CONFIRM = ("every_step", "risky_only")
+ALLOWED_CONFIRM = ("every_step", "full_control")  # full control still asks for sign-ins, payments, sending, deleting
+OLD_CONFIRM_NAMES = {"risky_only": "full_control"}
 
 
 def load() -> dict[str, Any]:
@@ -35,6 +36,7 @@ def load() -> dict[str, Any]:
         for key, value in stored.items():
             if key in DEFAULTS:
                 data[key] = value
+    data["agent_confirm"] = OLD_CONFIRM_NAMES.get(data["agent_confirm"], data["agent_confirm"])
     if data["agent_confirm"] not in ALLOWED_CONFIRM:
         data["agent_confirm"] = DEFAULTS["agent_confirm"]
     return data
