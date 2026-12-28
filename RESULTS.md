@@ -23,7 +23,7 @@ Run `20261226-194930`: goal *"Approve invoice INV-1042 for Northwind Traders"* o
 - Machine: Windows 11 (10.0.26120), AMD64, CPU `Intel64 Family 6 Model 140 Stepping 1, GenuineIntel`, GPU offload: False
 - VisionPsy2: `VisionPsy2-850M-q4_k_m-imat.gguf` + `mmproj-VisionPsy2-850M-q8.gguf` on llama.cpp `b11938`, temperature 0.0, seed 1042
 - Planner: llm: Qwen3.5-2B-Q4_K_M.gguf
-- Code: commit `4fb6cd7a95`
+- Code: commit `5930de9f84`
 
 ## One full run in detail: original
 

@@ -1,7 +1,7 @@
 {
   "goal": "Approve invoice INV-1042 for Northwind Traders",
   "backend": "real visible screen (pyautogui clicks, mss screenshots)",
-  "git_commit": "4fb6cd7a95540d141f3228210990bee8af87ab9b",
+  "git_commit": "5930de9f84bf9ac715f8dcb0a38896dbe0ea3f8f",
   "git_dirty": false,
   "python": "3.13.17",
   "os": "Windows 11 (10.0.26120)",
