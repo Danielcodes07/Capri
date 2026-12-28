@@ -172,8 +172,9 @@ class AgentThread(QThread):
             return run_goal(step.target, folder, live.assistant.models, executor, **on_screen)
         outcome = run_direct(step, desk, RunLogger(folder, save_images=save))
         if outcome.get("status") == "unresolved" and not self.stop_flag.is_set():  # not installed: look on screen
-            live.bridge.progress.emit(self, f"**Agent:** {step.describe()}\n\nIt isn't in the Start menu, so I'm "
-                                      "looking for it on the screen…")
+            name = step.names[0] if step.names else step.target
+            live.bridge.progress.emit(self, f"**Agent:** {step.describe()}\n\nI couldn't find an app or desktop item "
+                                      f"called “{name}”, so I'm looking for it on the screen. This can take a minute…")
             return run_goal(step.target, folder.with_name(folder.name + "-screen"), live.assistant.models, executor,
                             **on_screen)
         return outcome

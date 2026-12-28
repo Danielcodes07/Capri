@@ -1,7 +1,8 @@
 """Open websites, web searches, apps and folders through the operating system: faster and surer than finding an icon.
 
-Only http and https addresses are opened. Apps are found by name in the Start menu (Windows), with `open -a`
-(macOS) or on the PATH (Linux); nothing is guessed when two apps match.
+Only http and https addresses are opened. Apps are found by name in the installed-apps list (Windows' Start menu
+"All apps"), with `open -a` (macOS) or on the PATH (Linux), then among the files and shortcuts on the desktop;
+nothing is guessed when two match.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +49,12 @@ MAC_BROWSERS = {"chrome.exe": "Google Chrome", "msedge.exe": "Microsoft Edge", "
                 "brave.exe": "Brave Browser", "opera.exe": "Opera"}
 URL_LIKE = re.compile(r"^(?:https?://)?(?:www\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)*\.[a-z]{2,}"
                       r"(?::\d{1,5})?(?:[/?#]\S*)?$", re.IGNORECASE)
+DESKTOP_APP_SUFFIXES = (".lnk", ".exe", ".appref-ms")
+# endings that make "budget.xlsx" a file name, not a web address (a few, like .zip and .mov, are also real domains)
+FILE_ENDINGS = {"doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "pdf", "txt", "rtf", "odt", "ods", "png", "jpg",
+                "jpeg", "gif", "bmp", "webp", "svg", "mp3", "wav", "mp4", "mov", "mkv", "avi", "zip", "rar", "7z",
+                "exe", "msi", "lnk", "py", "js", "json", "md", "html", "htm", "psd", "ai", "epub"}  # opening these starts a program
+APP_LIST_MAX_AGE_S = 60.0  # an unknown name re-reads the app list if it is older than this
 NOT_APP_WORDS = re.compile(r"\b(?:uninstall\w*|readme|help|manual|documentation|website|license|release notes|"
                            r"support|feedback)\b", re.IGNORECASE)
 
@@ -96,7 +104,11 @@ def normalize_url(text: str) -> str:
 
 
 def looks_like_url(text: str) -> bool:
-    return bool(URL_LIKE.match(text.strip().rstrip(".,!?")))
+    text = text.strip().rstrip(".,!?")
+    if not URL_LIKE.match(text):
+        return False
+    bare = not re.match(r"^(?:https?://|www\.)", text, re.IGNORECASE) and not re.search(r"[/?#:]", text)
+    return not (bare and text.rsplit(".", 1)[-1].lower() in FILE_ENDINGS)
 
 
 def site_url(name: str) -> str | None:
@@ -120,19 +132,22 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", text.lower())
 
 
-def match_app(name: str, apps: dict[str, str]) -> tuple[str, str] | None:
+def match_app(name: str, apps: dict[str, str], skip_helpers: bool = True) -> tuple[str, str] | None:
     """Pick the one app called `name` from {display name: id}. Exact name first, then a whole-word match.
-    Raises LaunchError when several different apps match."""
+    Raises LaunchError when several different apps match. `skip_helpers` leaves out uninstallers, readmes and such."""
     want = _words(name)
     if not want:
         return None
-    candidates = {n: i for n, i in apps.items() if not NOT_APP_WORDS.search(n)}
+    candidates = {n: i for n, i in apps.items() if not (skip_helpers and NOT_APP_WORDS.search(n))}
     exact = [(n, i) for n, i in candidates.items() if _words(n) == want]
     if exact:
         return exact[0]
     size = len(want)
-    partial = [(n, i) for n, i in candidates.items()
-               if any(_words(n)[k:k + size] == want for k in range(len(_words(n)) - size + 1))]
+    partial: list[tuple[str, str]] = []
+    for n, i in candidates.items():
+        words = _words(n)
+        if any(words[k:k + size] == want for k in range(len(words) - size + 1)) and all(i != j for _, j in partial):
+            partial.append((n, i))  # one entry per thing: "budget.xlsx" and "budget" are the same file
     if len(partial) == 1:
         return partial[0]
     if len(partial) > 1:
@@ -142,23 +157,42 @@ def match_app(name: str, apps: dict[str, str]) -> tuple[str, str] | None:
 
 
 class Launcher:
-    """Finds and opens things. The app list is read once per session (about 1.5 s on Windows)."""
+    """Finds and opens things. The app list is read once (about 1.5 s on Windows) and again when a name isn't in it,
+    in case that read failed or the app was installed since. The desktop is listed fresh each time (milliseconds)."""
 
     def __init__(self) -> None:
         self._apps: dict[str, str] | None = None
+        self._read_at = 0.0
         self._lock = threading.Lock()
 
     def warm_up(self) -> None:
         threading.Thread(target=self.installed_apps, daemon=True).start()
 
-    def installed_apps(self) -> dict[str, str]:
+    def installed_apps(self, refresh: bool = False) -> dict[str, str]:
         with self._lock:
-            if self._apps is None:
+            stale = refresh and (not self._apps or time.monotonic() - self._read_at > APP_LIST_MAX_AGE_S)
+            if self._apps is None or stale:
                 self._apps = _read_start_apps() if sys.platform == "win32" else {}
+                self._read_at = time.monotonic()
             return self._apps
 
     def resolve(self, names: list[str]) -> Resolved | None:
-        """The first of `names` that is a folder, an installed app or a known website."""
+        """The first of `names` that is a folder, an installed app, a desktop item or a known website. Checked in
+        that order, quickest and surest first; the app list is re-read once before giving up."""
+        found = self._resolve(names, self.installed_apps())
+        if found is None and sys.platform == "win32":
+            apps = self.installed_apps(refresh=True)
+            found = self._resolve(names, apps, apps_only=True)
+        return found
+
+    def _resolve(self, names: list[str], apps: dict[str, str], apps_only: bool = False) -> Resolved | None:
+        if apps_only:
+            for name in names:
+                found = match_app(name, apps)
+                if found:
+                    return Resolved(found[0], "app", "shell:AppsFolder\\" + found[1])
+            return None
+        desktop: dict[str, str] | None = None
         for name in names:
             key = name.strip().lower()
             if key in FOLDERS:
@@ -168,7 +202,7 @@ class Launcher:
                 return Resolved(folder or "Home", "folder", str(Path.home() / folder))
             if sys.platform == "win32" and key in WINDOWS_SPECIAL:
                 return Resolved(name, "app", WINDOWS_SPECIAL[key])
-            found = match_app(name, self.installed_apps()) if sys.platform == "win32" else None
+            found = match_app(name, apps) if sys.platform == "win32" else None
             if found:
                 return Resolved(found[0], "app", "shell:AppsFolder\\" + found[1])
             if sys.platform == "win32":
@@ -180,6 +214,12 @@ class Launcher:
                     return Resolved(name, "app", name)
             elif shutil.which(key.replace(" ", "-")):
                 return Resolved(name, "app", shutil.which(key.replace(" ", "-")) or "")
+            desktop = desktop_items() if desktop is None else desktop
+            on_desktop = match_app(name, desktop, skip_helpers=False)
+            if on_desktop:
+                path = on_desktop[1]
+                kind = "app" if path.lower().endswith(DESKTOP_APP_SUFFIXES) else "file"
+                return Resolved(on_desktop[0], kind, path)
         for name in names:
             url = site_url(name)
             if url:
@@ -215,6 +255,54 @@ class Launcher:
             log.warning("could not open %s in %s (%s); using the default browser", url, browser, error)
         if not webbrowser.open(url, new=2):
             raise LaunchError("I couldn't find a web browser to open it in.")
+
+
+def desktop_folders() -> list[Path]:
+    """The user's desktop (wherever Windows has moved it, e.g. into OneDrive) and the desktop shared by all users."""
+    folders: list[Path] = []
+    if sys.platform == "win32":
+        import ctypes
+
+        for csidl in (0x0010, 0x0019):  # CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY
+            buffer = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buffer) == 0 and buffer.value:
+                folders.append(Path(buffer.value))
+    folders.append(Path.home() / "Desktop")
+    unique: list[Path] = []
+    for folder in folders:
+        if folder.is_dir() and all(not _same(folder, seen) for seen in unique):
+            unique.append(folder)
+    return unique
+
+
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
+
+
+def desktop_items() -> dict[str, str]:
+    """What's on the desktop, by the name shown under each icon: {name: full path}. Shortcuts show without their
+    .lnk/.url ending; other files keep theirs, and also answer to the name without it."""
+    items: dict[str, str] = {}
+    for folder in desktop_folders():
+        try:
+            entries = list(folder.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith(".") or entry.name.lower() == "desktop.ini":
+                continue
+            suffix = entry.suffix.lower()
+            if entry.is_dir():
+                items.setdefault(entry.name, str(entry))
+            elif suffix in (".lnk", ".url", ".appref-ms"):
+                items.setdefault(entry.stem, str(entry))
+            else:
+                items.setdefault(entry.name, str(entry))
+                items.setdefault(entry.stem, str(entry))
+    return items
 
 
 def _app_path(exe: str) -> str | None:

@@ -50,8 +50,8 @@ def _short(text: str, size: int = 50) -> str:
 
 
 def run_direct(step: Step, desk: Desk, logger: RunLogger) -> dict:
-    """Run one step. Returns {"status": "unresolved"} for an app that isn't installed, so the caller can look for
-    it on screen instead."""
+    """Run one step. Returns {"status": "unresolved"} for a name that is neither an installed app nor on the desktop,
+    so the caller can look for it on screen instead."""
     logger.event("goal", step=step.describe(), step_kind=step.kind)
     try:
         return HANDLERS[step.kind](step, desk, logger)

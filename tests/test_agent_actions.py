@@ -310,3 +310,59 @@ def test_requests_wait_while_the_server_restarts():
     vision_client.release_requests()
     worker.join(5)
     assert result["code"] == Code.SERVER_CRASHED and result["waited"] >= 0.3
+
+
+# --- finding things by name before looking on screen ----------------------------------------------------------------
+
+def fake_desktop(tmp_path, monkeypatch, names):
+    from core import launcher as launcher_mod
+
+    for name in names:
+        path = tmp_path / name
+        path.mkdir() if name.endswith("/") else path.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(launcher_mod, "desktop_folders", lambda: [tmp_path])
+    return launcher_mod
+
+
+def test_desktop_items_are_found_by_the_name_under_their_icon(tmp_path, monkeypatch):
+    launcher_mod = fake_desktop(tmp_path, monkeypatch, ["Budget 2026.xlsx", "Photoshop.lnk", "Projects/",
+                                                        "desktop.ini", "Help.pdf"])
+    monkeypatch.setattr(launcher_mod.sys, "platform", "linux")       # no Start menu: the desktop decides
+    monkeypatch.setattr(launcher_mod.shutil, "which", lambda name: None)
+    found = launcher_mod.Launcher()
+    assert found.resolve(["budget 2026"]).command == str(tmp_path / "Budget 2026.xlsx")
+    assert found.resolve(["Budget 2026.xlsx"]).kind == "file"
+    photoshop = found.resolve(["photoshop"])
+    assert photoshop.kind == "app" and photoshop.name == "Photoshop"  # a shortcut starts a program
+    assert found.resolve(["projects"]).command == str(tmp_path / "Projects")
+    assert found.resolve(["help"]).name.startswith("Help")            # desktop files aren't filtered like apps
+    assert found.resolve(["desktop"]).kind == "folder"                # the Desktop folder itself
+    assert found.resolve(["zzqx"]) is None
+
+
+def test_an_unknown_name_re_reads_the_app_list_once(monkeypatch):
+    from core import launcher as launcher_mod
+
+    reads = []
+    lists = [{}, {"Fooapp": "foo.id"}]
+    monkeypatch.setattr(launcher_mod.sys, "platform", "win32")
+    monkeypatch.setattr(launcher_mod, "_read_start_apps", lambda: reads.append(1) or lists[len(reads) - 1])
+    monkeypatch.setattr(launcher_mod, "_app_path", lambda exe: None)
+    monkeypatch.setattr(launcher_mod, "desktop_items", lambda: {})
+    found = launcher_mod.Launcher()
+    resolved = found.resolve(["fooapp"])                              # the first read came back empty
+    assert resolved.command == "shell:AppsFolder\\foo.id" and len(reads) == 2
+
+
+def test_the_same_file_under_two_names_is_one_match():
+    assert match_app("budget", {"budget.xlsx": "C:/d/budget.xlsx", "budget": "C:/d/budget.xlsx"}) is not None
+
+
+@pytest.mark.parametrize("text, is_url", [
+    ("budget.xlsx", False), ("report.pdf", False), ("notes.txt", False), ("youtube.com", True),
+    ("www.example.zip", True), ("https://example.com/file.pdf", True),
+])
+def test_file_names_are_not_mistaken_for_web_addresses(text, is_url):
+    from core.launcher import looks_like_url
+
+    assert looks_like_url(text) is is_url

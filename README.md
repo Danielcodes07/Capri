@@ -68,7 +68,7 @@ Capri starts reading the screen as soon as the pop-up opens, so answers usually 
 
 | You can say | What happens |
 |---|---|
-| `open Word`, `open my Downloads`, `open the Recycle Bin` | Opens it directly (or switches to it if it's already open). Anything not in the Start menu is looked for on screen |
+| `open Word`, `open my Downloads`, `open the Recycle Bin`, `open budget.xlsx` | Opens it directly (or switches to it if it's already open). Capri checks your installed apps, then the files and shortcuts on your desktop, by name; only if neither has it does it look on the screen, which is slower |
 | `go to youtube.com`, `open github.com in Chrome` | Opens the address in your browser (http and https only) |
 | `search YouTube for lo-fi music`, `google best laptops 2026`, `play bohemian rhapsody` | Opens the search results directly |
 | `click Submit`, `Approve invoice INV-1042 for Northwind Traders` | Finds it on screen and clicks it |
