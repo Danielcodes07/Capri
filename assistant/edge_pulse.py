@@ -1,64 +1,196 @@
-"""Edge pulse: click-through waves rolling around the screen edge while the pop-up is open.
+"""Edge glow: a click-through wave of Capri's colours around the screen edge, driven by state.
+
+States: idle (hidden, no timer), opening (sweeps out from the pop-up), listening (breathes, follows the mic),
+thinking (faster colour spin, calm waves), speaking, closing (bloom collapses and fades, then idle).
+
+The bloom is a signed-distance field to a rounded rectangle, computed with numpy on a quarter-resolution grid of
+the edge band only and scaled up smoothly; a thin full-resolution line hugs the bezel. The centre is never painted.
+`stop()` hides the glow at once, before every screenshot.
 """
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
+from typing import Literal
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QVariantAnimation
-from PySide6.QtGui import QColor, QConicalGradient, QCursor, QGuiApplication, QPainter, QPainterPath, QPen, QPolygonF
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QBrush, QColor, QConicalGradient, QGuiApplication, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
 from assistant import theme
 
-SAMPLES = 360          # points around the edge
-CORNER_RADIUS = 60     # must exceed the deepest wave, or the inner edge folds at the corners
-MAX_DEPTH_PX = CORNER_RADIUS - 6
-COLOR_DRIFT = 0.18     # turns of the colour gradient per second
+State = Literal["idle", "opening", "listening", "thinking", "speaking", "closing"]
+GRID = 4                 # logical px per bloom pixel (the bloom is soft, so a coarse grid scaled up looks the same)
+FIELD_RADIUS = 160       # the bloom follows a rounded rectangle, so it pools smoothly into the corners
+MAX_REACH_PX = 230       # deepest the bloom can go (opening + waves + loud voice)
+FALLOFF = 2.4            # inward fade curve: higher = tighter to the edge
+BLOOM_ALPHA = 0.6        # at the very edge
+EDGE_RADIUS = 8          # the bright line's corner rounding
+CORE_PX = 3.0
+CORE_ALPHA = 0.95
+LUT = 720                # angular resolution of the colour and wave tables
+OPENING_S = 0.35
+SWEEP_SOFT = 0.06        # soft front of the entry sweep, as a share of the way round
+BREATH_S = 3.0
+ACTIVE_FPS, CALM_FPS, THINK_FPS = 60, 30, 20  # calmer states leave the CPU to VisionPsy2
+PALETTE = (theme.TEAL, theme.MINT, theme.GOLD, theme.MINT, theme.TEAL, theme.MINT, theme.GOLD, theme.TEAL)
 
 
 @dataclass(frozen=True)
-class WaveLayer:
-    base_px: float      # band depth at rest
-    amp_px: float       # wave height
-    alpha: float
-    waves: tuple[tuple[int, float, float, float], ...]  # (crests around the edge, speed in turns/s, weight, phase)
-    color: str | None = None  # None = the flowing Lagoon gradient
+class Look:
+    intensity: float  # overall opacity, 0..1
+    bloom_px: float   # how far the glow reaches inward
+    amp: float        # wave height, as a share of the bloom
+    spin: float       # colour rotation, turns per second
+    flow: float       # wave travel speed
+    breathe: float    # breathing depth, 0..1
 
 
-LAYERS = (
-    WaveLayer(26, 18, 0.20, ((7, 0.14, 0.65, 0.0), (12, -0.10, 0.35, 1.3)), theme.TEAL),   # deep, slow swell
-    WaveLayer(16, 11, 0.30, ((10, 0.22, 0.6, 0.7), (17, -0.15, 0.4, 2.1)), theme.MINT),    # mid wave
-    WaveLayer(8, 5, 0.75, ((15, 0.30, 0.55, 1.9), (23, -0.24, 0.45, 0.4))),                # front wave, flowing colours
-)
-FOAM_PX = 2.0          # bright line along the front wave's crest
-FOAM_ALPHA = 0.85
+LOOKS: dict[str, Look] = {
+    "idle": Look(0.0, 0.0, 0.0, 0.1, 1.0, 0.0),
+    "opening": Look(1.0, 95.0, 0.35, 0.22, 2.2, 0.0),
+    "listening": Look(0.85, 80.0, 0.28, 0.12, 1.6, 0.3),
+    "thinking": Look(0.75, 60.0, 0.12, 0.5, 2.8, 0.12),
+    "speaking": Look(0.85, 75.0, 0.24, 0.25, 2.2, 0.18),
+    "closing": Look(0.0, 0.0, 0.0, 0.22, 2.2, 0.0),
+}
+EASE_S = {"closing": 0.06}  # time constant of the lerp towards the target look
+DEFAULT_EASE_S = 0.18
+AUDIO_EASE_S = 0.12
 
 
-def edge_samples(rect: QRectF, count: int = SAMPLES) -> list[tuple[QPointF, QPointF]]:
-    """Evenly spaced points on the rounded edge of `rect`, each with its inward unit normal."""
-    path = QPainterPath()
-    path.addRoundedRect(rect, CORNER_RADIUS, CORNER_RADIUS)
-    points = [path.pointAtPercent(i / count) for i in range(count)]
-    samples = []
-    for i, point in enumerate(points):
-        # angleAtPercent jumps at the corner arcs, so take the tangent from the neighbours.
-        ahead, behind = points[(i + 1) % count], points[i - 1]
-        tx, ty = ahead.x() - behind.x(), ahead.y() - behind.y()
-        length = math.hypot(tx, ty) or 1.0
-        normal = QPointF(-ty / length, tx / length)
-        to_center = rect.center() - point
-        if normal.x() * to_center.x() + normal.y() * to_center.y() < 0:
-            normal = QPointF(-normal.x(), -normal.y())
-        samples.append((point, normal))
-    return samples
+def ease_out(x: float) -> float:
+    x = min(1.0, max(0.0, x))
+    return 1 - (1 - x) ** 3
 
 
-def wave_depth(layer: WaveLayer, u: float, seconds: float, strength: float) -> float:
-    """Depth of the band at position u (0..1 around the edge) at time `seconds`."""
-    swell = sum(weight * math.sin(2 * math.pi * (crests * u - speed * seconds) + phase)
-                for crests, speed, weight, phase in layer.waves)
-    return min(MAX_DEPTH_PX, max(0.0, (layer.base_px + layer.amp_px * swell) * strength))
+def reveal(u, origin: float, progress: float):
+    """0..1 visibility at angle u (turns, may be an array) while the entry sweep spreads both ways from `origin`."""
+    d = np.abs(np.asarray(u) - origin) % 1.0
+    d = np.minimum(d, 1.0 - d)  # 0..0.5 around the edge
+    front = (0.5 + SWEEP_SOFT) * ease_out(progress)
+    return np.clip((front - d) / SWEEP_SOFT, 0.0, 1.0)
+
+
+def wave(u, t: float, amp: float):
+    """Relative bloom depth around the edge (about 1 ± amp), from two sine waves travelling with phase t."""
+    a = 2 * np.pi * np.asarray(u)
+    return 1.0 + amp * (0.6 * np.sin(3 * a + t) + 0.4 * np.sin(5 * a - 0.7 * t + 1.3))
+
+
+def palette_table(count: int = LUT) -> np.ndarray:
+    """count x 3 RGB values blending smoothly through PALETTE (and back to its start)."""
+    stops = np.array([[QColor(c).red(), QColor(c).green(), QColor(c).blue()] for c in PALETTE], dtype=np.float32)
+    x = np.arange(count) / count * (len(PALETTE) - 1)
+    i = np.minimum(x.astype(int), len(PALETTE) - 2)
+    f = (x - i)[:, None]
+    return stops[i] * (1 - f) + stops[i + 1] * f
+
+
+def turns(dx, dy):
+    """Angle around the screen centre in turns, counter-clockwise from 3 o'clock (as QConicalGradient counts)."""
+    return (-np.arctan2(dy, dx) / (2 * np.pi)) % 1.0
+
+
+def rounded_box_inside(x, y, w: float, h: float, radius: float):
+    """Distance inward from the edge of a w x h rounded rectangle (0 outside it, i.e. in the corners)."""
+    qx = np.abs(x - w / 2) - (w / 2 - radius)
+    qy = np.abs(y - h / 2) - (h / 2 - radius)
+    outside = np.hypot(np.maximum(qx, 0), np.maximum(qy, 0)) + np.minimum(np.maximum(qx, qy), 0) - radius
+    return np.maximum(-outside, 0.0)
+
+
+class GlowModel:
+    """The state machine and eased parameters, without any drawing (unit-tested)."""
+
+    def __init__(self):
+        self.state: State = "idle"
+        self.look = LOOKS["idle"]
+        self.audio = 0.0
+        self._audio_target = 0.0
+        self.origin = 0.75      # turns; 0.75 is bottom centre, where the pop-up sits
+        self.clock = 0.0        # seconds since the glow appeared (or the last opening)
+        self.spin_phase = 0.0   # colour rotation in turns, and wave travel; summed per frame so speed changes are smooth
+        self.flow_phase = 0.0
+        self.close_at: float | None = None  # after the opening hold, fade unless something else started
+
+    def set_state(self, state: State, linger_s: float | None = None) -> None:
+        if state == "opening" or (self.state == "idle" and state != "idle"):
+            self.clock = 0.0
+        self.state = state
+        self.close_at = linger_s if state == "opening" else None
+        if state != "listening":
+            self._audio_target = 0.0
+
+    def set_audio_level(self, level: float) -> None:
+        self._audio_target = min(1.0, max(0.0, level))
+
+    def reset(self) -> None:
+        self.state, self.look, self.audio, self._audio_target, self.close_at = "idle", LOOKS["idle"], 0.0, 0.0, None
+
+    def step(self, dt: float) -> None:
+        self.clock += dt
+        self.spin_phase = (self.spin_phase + self.look.spin * dt) % 1.0
+        self.flow_phase += self.look.flow * dt
+        if self.state == "opening" and self.clock >= OPENING_S:
+            self.state = "listening"
+        if self.close_at is not None and self.clock >= self.close_at and self.state == "listening":
+            self.state, self.close_at = "closing", None
+        k = 1 - math.exp(-dt / EASE_S.get(self.state, DEFAULT_EASE_S)) if dt > 0 else 0.0
+        current, target = self.look, LOOKS[self.state]
+        self.look = Look(*(c + (t - c) * k for c, t in zip(
+            (current.intensity, current.bloom_px, current.amp, current.spin, current.flow, current.breathe),
+            (target.intensity, target.bloom_px, target.amp, target.spin, target.flow, target.breathe))))
+        if dt > 0:
+            self.audio += (self._audio_target - self.audio) * (1 - math.exp(-dt / AUDIO_EASE_S))
+        if self.state in ("closing", "idle") and self.look.intensity < 0.01:
+            self.state, self.look, self.audio = "idle", LOOKS["idle"], 0.0
+
+    def sweep(self) -> float:
+        """Entry sweep progress, 1 once it has gone all the way round."""
+        return min(1.0, self.clock / OPENING_S)
+
+    def frame_look(self) -> Look:
+        """This frame's look, with breathing and the mic level folded in."""
+        breath = 1.0 - self.look.breathe * 0.5 * (1 - math.cos(2 * math.pi * self.clock / BREATH_S))
+        voice = self.audio if self.state == "listening" else 0.0
+        return replace(self.look, bloom_px=self.look.bloom_px * breath * (1 + 0.6 * voice),
+                       amp=self.look.amp + 0.3 * voice)
+
+
+class BloomField:
+    """The edge band of a w x h screen on a coarse grid: each cell's distance from the edge and angle."""
+
+    def __init__(self, w: int, h: int):
+        self.w, self.h = max(1, math.ceil(w / GRID)), max(1, math.ceil(h / GRID))
+        xs = (np.arange(self.w) + 0.5) * GRID
+        ys = (np.arange(self.h) + 0.5) * GRID
+        x, y = np.meshgrid(xs, ys)
+        inside = rounded_box_inside(x, y, w, h, FIELD_RADIUS)
+        band = (inside <= MAX_REACH_PX).ravel()
+        self.cells = np.flatnonzero(band)
+        self.distance = inside.ravel()[self.cells].astype(np.float32)
+        self.angle = (turns(x - w / 2, y - h / 2).ravel()[self.cells] * LUT).astype(np.int32) % LUT
+        self.pixels = np.zeros((self.h, self.w, 4), dtype=np.uint8)  # BGRA, premultiplied; the centre stays 0
+        self.colors = palette_table()
+
+    def render(self, look: Look, spin_phase: float, flow_phase: float, origin: float, progress: float) -> QImage:
+        u = np.arange(LUT) / LUT
+        depth = look.bloom_px * wave(u, flow_phase, look.amp)
+        if progress < 1.0:
+            depth = depth * reveal(u, origin, progress)
+        depth = np.maximum(depth, 1e-3)[self.angle]
+        alpha = np.clip(1.0 - self.distance / depth, 0.0, 1.0) ** FALLOFF * (BLOOM_ALPHA * look.intensity)
+        spin = int(spin_phase * LUT)
+        rgb = self.colors[(self.angle - spin) % LUT]
+        flat = self.pixels.reshape(-1, 4)
+        flat[self.cells, 0] = rgb[:, 2] * alpha
+        flat[self.cells, 1] = rgb[:, 1] * alpha
+        flat[self.cells, 2] = rgb[:, 0] * alpha
+        flat[self.cells, 3] = 255 * alpha
+        return QImage(self.pixels.data, self.w, self.h, self.w * 4, QImage.Format_ARGB32_Premultiplied)
 
 
 class EdgePulse(QWidget):
@@ -69,72 +201,106 @@ class EdgePulse(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.progress = 0.0
-        self._samples: list[tuple[QPointF, QPointF]] = []
-        self._clock = QElapsedTimer()
-        self._anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=theme.PULSE_MS)
-        self._anim.valueChanged.connect(self._on_progress)
-        self._anim.finished.connect(self.hide)
+        self.model = GlowModel()
+        self.field: BloomField | None = None
+        self._origin_point: QPointF | None = None
+        self._last = 0.0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+
+    def set_state(self, state: State, linger_s: float | None = None) -> None:
+        if state in ("closing", "idle") and self.model.state == "idle":
+            return
+        if self.model.state == "idle":
+            self._appear()
+        self.model.set_state(state, linger_s)
+
+    def set_audio_level(self, level: float) -> None:
+        self.model.set_audio_level(level)
+
+    def set_origin(self, x: float, y: float) -> None:
+        """Where the entry sweep starts, in global logical pixels (the pop-up's position)."""
+        self._origin_point = QPointF(x, y)
 
     def play(self) -> None:
-        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-        self.setGeometry(screen.availableGeometry())
-        self._samples = edge_samples(QRectF(0, 0, self.width(), self.height()))
-        self.progress = 0.0
-        self._clock.start()
-        self.show()
-        self._anim.stop()
-        self._anim.start()
+        """The pop-up opened: sweep out, hold briefly, then fade."""
+        self.set_state("opening", linger_s=theme.PULSE_MS / 1000.0)
 
     def stop(self) -> None:
-        self._anim.stop()
+        """Hide at once (before a screenshot, or while Capri acts on the screen)."""
+        self._timer.stop()
+        self.model.reset()
         self.hide()
 
-    def _on_progress(self, value: float) -> None:
-        self.progress = value
+    def _appear(self) -> None:
+        screen = QGuiApplication.screenAt(self._origin_point.toPoint()) if self._origin_point else None
+        screen = screen or QGuiApplication.primaryScreen()
+        geo = screen.geometry()  # the whole monitor, taskbar edge included
+        if self.field is None or geo.size() != self.size():
+            self.field = BloomField(geo.width(), geo.height())
+        self.setGeometry(geo)
+        if self._origin_point is not None:
+            local = self._origin_point - QPointF(geo.topLeft())
+            self.model.origin = float(turns(local.x() - geo.width() / 2, local.y() - geo.height() / 2))
+        self._last = time.perf_counter()
+        self.show()
+        _click_through(self)
+        self._timer.start(1000 // ACTIVE_FPS)
+
+    def _tick(self) -> None:
+        now = time.perf_counter()
+        dt, self._last = min(0.1, now - self._last), now
+        self.model.step(dt)
+        if self.model.state == "idle":
+            self.stop()
+            return
+        settled = self.model.sweep() >= 1.0
+        fps = (THINK_FPS if settled and self.model.state == "thinking"
+               else CALM_FPS if settled and self.model.state in ("listening", "speaking") else ACTIVE_FPS)
+        interval = 1000 // fps
+        if self._timer.interval() != interval:
+            self._timer.setInterval(interval)
         self.update()
 
-    def tide(self) -> float:
-        """Rolls in over the first quarter, holds, recedes over the last 40 percent (eased)."""
-        t = self.progress
-        rise = min(1.0, t / 0.25)
-        fall = min(1.0, (1.0 - t) / 0.40)
-        level = max(0.0, min(rise, fall))
-        return level * level * (3 - 2 * level)  # smoothstep
-
     def paintEvent(self, _event) -> None:
-        if not self._samples:
+        model = self.model
+        if self.field is None or model.state == "idle":
             return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        seconds = self._clock.elapsed() / 1000.0
-        strength = self.tide()
+        look = model.frame_look()
+        if look.intensity < 0.005:
+            return
+        progress = model.sweep()
         rect = QRectF(self.rect())
-        gradient = QConicalGradient(rect.center(), -360.0 * COLOR_DRIFT * seconds)
-        stops = [theme.TEAL, theme.MINT, theme.GOLD, theme.MINT, theme.TEAL, theme.MINT, theme.GOLD, theme.TEAL]
-        for i, color in enumerate(stops):
-            gradient.setColorAt(i / (len(stops) - 1), QColor(color))
-        outer = QPolygonF([point for point, _normal in self._samples])
-        count = len(self._samples)
-        inner = outer
-        for layer in LAYERS:
-            inner = QPolygonF([
-                point + normal * wave_depth(layer, i / count, seconds, strength)
-                for i, (point, normal) in enumerate(self._samples)
-            ])
-            band = QPainterPath()
-            band.setFillRule(Qt.OddEvenFill)
-            band.addPolygon(outer)
-            band.addPolygon(inner)
-            p.setOpacity(layer.alpha * (0.35 + 0.65 * strength))
-            p.setBrush(QColor(layer.color) if layer.color else gradient)
-            p.drawPath(band)
-        if strength > 0.02:  # foam on the front wave's crest
-            crest = QPainterPath()
-            crest.addPolygon(inner)
-            crest.closeSubpath()
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(theme.GOLD), FOAM_PX))
-            p.setOpacity(FOAM_ALPHA * strength)
-            p.drawPath(crest)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawImage(rect, self.field.render(look, model.spin_phase, model.flow_phase, model.origin, progress))
+        if progress < 1.0:  # the bright line grows with the sweep
+            span = 360.0 * (0.5 + SWEEP_SOFT) * ease_out(progress)
+            wedge = QPainterPath(rect.center())
+            reach = QRectF(-rect.width(), -rect.height(), rect.width() * 3, rect.height() * 3)
+            wedge.arcTo(reach, 360.0 * model.origin - span, 2 * span)
+            wedge.closeSubpath()
+            p.setClipPath(wedge)
+        gradient = QConicalGradient(rect.center(), 360.0 * model.spin_phase)
+        for i, color in enumerate(PALETTE):
+            gradient.setColorAt(i / (len(PALETTE) - 1), QColor(color))
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setOpacity(look.intensity * CORE_ALPHA)
+        p.setPen(QPen(QBrush(gradient), CORE_PX))
+        p.setBrush(Qt.NoBrush)
+        half = CORE_PX / 2
+        p.drawRoundedRect(rect.adjusted(half, half, -half, -half), EDGE_RADIUS, EDGE_RADIUS)
+
+
+def _click_through(widget: QWidget) -> None:
+    """Make sure Windows never routes clicks or focus to the overlay, whatever Qt's flags did."""
+    try:
+        import ctypes
+
+        hwnd = int(widget.winId())
+        gwl_exstyle = -20
+        ws_ex = 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080  # LAYERED | TRANSPARENT | NOACTIVATE | TOOLWINDOW
+        user32 = ctypes.windll.user32
+        user32.SetWindowLongW(hwnd, gwl_exstyle, user32.GetWindowLongW(hwnd, gwl_exstyle) | ws_ex)
+    except (AttributeError, OSError):
+        pass

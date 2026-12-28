@@ -77,9 +77,16 @@ def transcribe(audio: np.ndarray, language: str = "en") -> str:
     return " ".join(s.text.strip() for s in segments).strip()
 
 
+def speech_level(rms: float, threshold: float) -> float:
+    """0 at the speech threshold, 1 at four times it: how loud the voice is, for the edge glow."""
+    return min(1.0, max(0.0, (rms / max(threshold, 1e-6) - 1.0) / 3.0))
+
+
 class Recorder(QThread):
     transcript = Signal(str)
     failed = Signal(str)
+    level = Signal(float)
+    recorded = Signal()  # recording stopped; transcribing now
 
     def __init__(self, language: str = "en"):
         super().__init__()
@@ -103,8 +110,10 @@ class Recorder(QThread):
                 block, _ = stream.read(int(SAMPLE_RATE * BLOCK_SECONDS))
                 chunks.append(block[:, 0].copy())
                 now = time.monotonic()
-                if gate.is_speech(float(np.sqrt(np.mean(block ** 2)))):
+                rms = float(np.sqrt(np.mean(block ** 2)))
+                if gate.is_speech(rms):
                     heard_speech, last_speech = True, now
+                self.level.emit(speech_level(rms, gate.threshold()))
                 if heard_speech and now - last_speech > SILENCE_TO_STOP_S:
                     break
                 if not heard_speech and now - started > NO_SPEECH_TIMEOUT_S:
@@ -120,6 +129,7 @@ class Recorder(QThread):
             self.failed.emit(f"The microphone could not be used ({error}). Check that one is connected and "
                              "allowed in your privacy settings. Typing still works.")
             return
+        self.recorded.emit()
         try:
             text = transcribe(audio, self.language)
         except Exception as error:
@@ -130,10 +140,12 @@ class Recorder(QThread):
 
 
 class VoiceController:
-    def __init__(self, popup, language: str = "en"):
+    def __init__(self, popup, language: str = "en", on_stage=None, on_level=None):
         self.popup = popup
         self.language = language
         self.recorder: Recorder | None = None
+        self.on_stage = on_stage or (lambda stage: None)  # "listening", "transcribing", "done"
+        self.on_level = on_level or (lambda level: None)
 
     def toggle(self) -> None:
         if self.recorder is not None and self.recorder.isRunning():
@@ -142,9 +154,13 @@ class VoiceController:
         self.recorder = Recorder(self.language)
         self.recorder.transcript.connect(self._on_text)
         self.recorder.failed.connect(self._on_fail)
+        self.recorder.level.connect(self.on_level)
+        self.recorder.recorded.connect(lambda: self.on_stage("transcribing"))
         self.recorder.finished.connect(lambda: self.popup.mic_btn.set_active(False))
+        self.recorder.finished.connect(lambda: self.on_stage("done"))
         self.popup.mic_btn.set_active(True)
         self.popup.set_status("Listening… (stops when you pause)")
+        self.on_stage("listening")
         self.recorder.start()
 
     def _on_text(self, text: str) -> None:

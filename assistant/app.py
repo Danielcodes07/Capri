@@ -148,9 +148,9 @@ class Assistant(QObject):
         self.tray.setToolTip("Capri: loading model…")
         menu = QMenu()
         menu.addAction("Open Capri", self.open)
-        self.pulse_action = QAction("Edge pulse when opening", menu, checkable=True)
+        self.pulse_action = QAction("Edge glow", menu, checkable=True)
         self.pulse_action.setChecked(bool(self.settings.get("edge_pulse", True)))
-        self.pulse_action.toggled.connect(lambda on: user_settings.save({"edge_pulse": on}))
+        self.pulse_action.toggled.connect(self._set_edge_glow)
         menu.addAction(self.pulse_action)
         self.full_control_action = QAction("Agent full control (still asks for sign-ins and payments)", menu,
                                            checkable=True)
@@ -217,6 +217,7 @@ class Assistant(QObject):
             self.popup._take_focus()
             return
         self.front_window = front_window()
+        self.pulse.stop()  # a glow still fading out must not end up in the screenshot
         try:
             shot = capture()
             self.full_screen = shot.image
@@ -235,15 +236,38 @@ class Assistant(QObject):
         elif not self.starter.is_ready.is_set():
             self.popup.set_status("Loading model…")
         self.popup.open()
-        if self.settings.get("edge_pulse", True) and self.popup.animate:
-            self.pulse.play()
+        self._glow("opening")
         if self.agent is None:
             QTimer.singleShot(0, self._ensure_agent)
 
     def close_popup(self) -> None:
         self._stop_answer()
-        self.pulse.stop()
+        self.pulse.set_state("closing")
         self.popup.dismiss()
+
+    def _glow(self, state: str) -> None:
+        """Show the edge glow in this state, spreading from the pop-up, if the glow is turned on."""
+        if not self.pulse_action.isChecked() or not self.popup.animate:
+            return
+        g = self.popup.frameGeometry()
+        self.pulse.set_origin(g.center().x(), g.bottom())
+        if state == "opening":
+            self.pulse.play()
+        else:
+            self.pulse.set_state(state)
+
+    def _set_edge_glow(self, on: bool) -> None:
+        self.settings = user_settings.save({"edge_pulse": on})
+        if not on:
+            self.pulse.stop()
+
+    def _voice_glow(self, stage: str) -> None:
+        if stage == "listening":
+            self._glow("listening")
+        elif stage == "transcribing":
+            self._glow("thinking")
+        elif self.worker is None:
+            self.pulse.set_state("closing")
 
     def on_escape(self) -> None:
         if self.agent is not None and self.agent.is_running():
@@ -272,6 +296,7 @@ class Assistant(QObject):
         worker, self.worker = self.worker, None
         self.popup.set_answering(False)
         self.popup.set_thinking(False)
+        self.pulse.set_state("closing")
         if worker is None or not worker.isRunning():
             return False
         if worker.cancel():
@@ -363,13 +388,14 @@ class Assistant(QObject):
         self.popup.start_answer()
         self.popup.set_thinking(True)
         self.popup.set_answering(True)
+        self._glow("thinking")
         if not self.starter.is_ready.is_set():
             self.popup.set_status("Loading model… your question is queued")
         self.conversation.fresh_for(self.context)
         worker = AnswerWorker(self.starter, self.context, question, history=self.conversation.turns(),
                               web_fallback=bool(self.settings.get("web_search_fallback", True)))
         # a stopped answer's last pieces may still be queued: only the current worker reaches the pop-up
-        worker.chunk.connect(lambda piece: self.worker is worker and self.popup.append_answer(piece))
+        worker.chunk.connect(lambda piece: self.worker is worker and self._answer_piece(piece))
         worker.searching.connect(
             lambda: self.worker is worker and self.popup.set_status("Finding what to search for…"))
         worker.done.connect(lambda: self.worker is worker and self._answer_done(worker))
@@ -377,7 +403,13 @@ class Assistant(QObject):
         self.worker = worker
         worker.start()
 
+    def _answer_piece(self, piece: str) -> None:
+        if self.pulse.model.state == "thinking":
+            self._glow("speaking")
+        self.popup.append_answer(piece)
+
     def _answer_done(self, worker: AnswerWorker | None = None) -> None:
+        self.pulse.set_state("closing")
         if worker is not None:
             self.conversation.add(worker.question, "".join(worker.pieces))
             self._search_instead(worker)
@@ -422,6 +454,7 @@ class Assistant(QObject):
         self.conversation.add(question, text)
 
     def _answer_failed(self, message: str) -> None:
+        self.pulse.set_state("closing")
         self.worker = None
         self.popup.set_answering(False)
         self.popup.set_thinking(False)
@@ -456,7 +489,8 @@ class Assistant(QObject):
         from assistant.voice import VoiceController
 
         if getattr(self, "voice", None) is None:
-            self.voice = VoiceController(self.popup, str(self.settings.get("voice_language") or "en"))
+            self.voice = VoiceController(self.popup, str(self.settings.get("voice_language") or "en"),
+                                         on_stage=self._voice_glow, on_level=self.pulse.set_audio_level)
         self.voice.toggle()
 
     def pick_files(self) -> None:
