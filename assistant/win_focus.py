@@ -1,11 +1,9 @@
 """Bring a window to the foreground on Windows despite the foreground lock (via AttachThreadInput)."""
 from __future__ import annotations
 
-import sys
-
 
 def force_foreground(hwnd: int) -> bool:
-    if sys.platform != "win32" or not hwnd:
+    if not hwnd:
         return False
     import ctypes
     from ctypes import wintypes

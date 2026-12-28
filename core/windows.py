@@ -1,4 +1,5 @@
-"""Open windows, through pywinctl: find one by name, bring it forward, minimise, maximise, restore or close it.
+"""Open windows, through pywinctl and the Windows API: find one by name, bring it forward, minimise, maximise,
+restore or close it.
 
 Capri's own windows are never listed, so the agent can't act on itself.
 """
@@ -7,7 +8,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import sys
 import time
 from dataclasses import dataclass
 
@@ -36,16 +36,12 @@ class WindowInfo:
 def _pywinctl():
     try:
         import pywinctl
-    except Exception as error:  # noqa: BLE001 (missing package or no display server)
+    except Exception as error:  # noqa: BLE001 (missing package)
         raise WindowError("Window control isn't available on this computer.") from error
-    if sys.platform.startswith("linux") and os.environ.get("WAYLAND_DISPLAY"):
-        raise WindowError("Wayland doesn't let apps control other windows. Log in with an X11 session to use this.")
     return pywinctl
 
 
 def _app_name(window) -> str:
-    if sys.platform != "win32":
-        return window.getAppName() or ""
     import win32api
     import win32con
     import win32process
@@ -82,15 +78,12 @@ class Windows:
     def _all(self) -> list:
         """Visible, titled windows that aren't Capri's, front-most first."""
         pwc = _pywinctl()
-        if sys.platform == "win32":
-            candidates = []
-            for handle in _top_level_windows():
-                try:
-                    candidates.append(pwc.Window(handle))
-                except Exception:  # noqa: BLE001
-                    continue
-        else:
-            candidates = pwc.getAllWindows()
+        candidates = []
+        for handle in _top_level_windows():
+            try:
+                candidates.append(pwc.Window(handle))
+            except Exception:  # noqa: BLE001
+                continue
         out = []
         for window in candidates:
             try:
@@ -126,10 +119,7 @@ class Windows:
             return False
         if window.isMinimized:
             window.restore()
-        if sys.platform == "win32":
-            _force_foreground(handle)
-        else:
-            window.activate()
+        _force_foreground(handle)
         deadline = time.monotonic() + ACTION_WAIT_S
         while time.monotonic() < deadline:
             active = self.active()

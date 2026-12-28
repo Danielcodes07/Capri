@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import shutil
 import sys
-import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -112,12 +111,5 @@ def extract(archive: Path, target: Path) -> None:
     if target.exists():
         shutil.rmtree(target)
     target.mkdir(parents=True)
-    if archive.suffix == ".zip":
-        with zipfile.ZipFile(archive) as bundle:
-            bundle.extractall(target)
-    else:
-        with tarfile.open(archive) as bundle:
-            bundle.extractall(target, filter="data")
-    for binary in target.rglob("llama-*"):
-        if binary.is_file() and sys.platform != "win32":
-            binary.chmod(binary.stat().st_mode | 0o111)
+    with zipfile.ZipFile(archive) as bundle:
+        bundle.extractall(target)

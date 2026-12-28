@@ -6,7 +6,6 @@ windows are handled through the window list; only things that must be found on s
 from __future__ import annotations
 
 import re
-import sys
 from dataclasses import dataclass, field, replace
 from typing import Literal
 from urllib.parse import urlsplit
@@ -102,7 +101,7 @@ KEY_ALIASES = {"return": "enter", "control": "ctrl", "ctl": "ctrl", "option": "a
                "page up": "pageup", "pgup": "pageup", "page down": "pagedown", "pgdn": "pagedown",
                "up arrow": "up", "down arrow": "down", "left arrow": "left", "right arrow": "right",
                "arrow up": "up", "arrow down": "down", "arrow left": "left", "arrow right": "right",
-               "cmd": "command", "plus": "+", "minus": "-", "back space": "backspace"}
+               "cmd": "ctrl", "command": "ctrl", "plus": "+", "minus": "-", "back space": "backspace"}
 SAFE_KEYS = {"enter", "tab", "space", "backspace", "up", "down", "left", "right", "pageup", "pagedown", "home", "end",
              "f5", "f11"}
 SAFE_LETTER_SHORTCUTS = set("acvxzysftnplrkdw") | {"=", "-", "+", "0", "tab", "home", "end", "enter"}
@@ -116,7 +115,7 @@ BLOCKED_KEY_REASON = {"escape": "Esc is how you stop me, so I don't press it.",
 
 
 def key_label(keys: str) -> str:
-    names = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "command": "Cmd", "enter": "Enter", "pageup": "Page Up",
+    names = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "enter": "Enter", "pageup": "Page Up",
              "pagedown": "Page Down", "backspace": "Backspace", "tab": "Tab", "space": "Space", "win": "Windows"}
     return "+".join(names.get(k, k.upper() if len(k) == 1 or re.fullmatch(r"f\d{1,2}", k) else k.title())
                     for k in keys.split("+"))
@@ -129,34 +128,26 @@ def parse_keys(spec: str) -> str | None:
     for alias, name in sorted(KEY_ALIASES.items(), key=lambda kv: -len(kv[0])):
         text = re.sub(rf"(?<![a-z]){re.escape(alias)}(?![a-z])", name, text)
     parts = [p for p in re.split(r"\s*\+\s*|\s+and\s+|\s+", text) if p] if "+" in text or " " in text else [text]
-    known = {"ctrl", "shift", "alt", "command", "win", "windows"} | SAFE_KEYS | {"escape", "esc", "delete", "del"}
+    known = {"ctrl", "shift", "alt", "win", "windows"} | SAFE_KEYS | {"escape", "esc", "delete", "del"}
     if not parts or not all(p in known or re.fullmatch(r"[a-z0-9=\-+]|f\d{1,2}", p) for p in parts):
         return None
-    if len(parts) > 1 and not any(p in ("ctrl", "shift", "alt", "command", "win", "windows") for p in parts[:-1]):
+    if len(parts) > 1 and not any(p in ("ctrl", "shift", "alt", "win", "windows") for p in parts[:-1]):
         return None
     return "+".join("win" if p == "windows" else p for p in parts)
 
 
 def check_keys(keys: str) -> str:
-    """The keys to press, translated for this computer. Raises Limit for keys Capri doesn't press."""
+    """The keys to press. Raises Limit for keys Capri doesn't press."""
     parts = keys.split("+")
     for part in parts:
         if part in BLOCKED_KEY_REASON:
             raise Limit(BLOCKED_KEY_REASON[part], "Press it yourself, or tell me a button to click.")
     allowed = (len(parts) == 1 and parts[0] in SAFE_KEYS) or tuple(parts) in SAFE_COMBOS \
-        or (len(parts) == 2 and parts[0] in ("ctrl", "command") and parts[1] in SAFE_LETTER_SHORTCUTS)
+        or (len(parts) == 2 and parts[0] == "ctrl" and parts[1] in SAFE_LETTER_SHORTCUTS)
     if not allowed:
         raise Limit(f"I don't press {key_label(keys)}.",
                     "I press Enter, Tab, arrow keys, Page Up/Down and everyday shortcuts like Ctrl+S, Ctrl+C or "
                     "Ctrl+T. Keys that close, lock or delete things stay with you.")
-    if sys.platform == "darwin":
-        parts = ["command" if p == "ctrl" else p for p in parts]
-        if parts == ["alt", "left"]:
-            parts = ["command", "["]
-        elif parts == ["alt", "right"]:
-            parts = ["command", "]"]
-        elif parts == ["f5"]:
-            parts = ["command", "r"]
     return "+".join(parts)
 
 
@@ -394,8 +385,6 @@ def _parse_go(said: str, body: str) -> Step | None:
 
 def _parse_window(said: str, body: str) -> Step | None:
     if SHOW_DESKTOP.match(body):
-        if sys.platform != "win32":
-            raise Limit("I can only show the desktop on Windows.", "Minimise windows one at a time, like `minimise Chrome`.")
         return Step("window", said=said, text="show_desktop")
     for pattern, action in WINDOW_VERBS:
         match = pattern.match(body)

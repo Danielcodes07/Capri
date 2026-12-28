@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import webbrowser
@@ -18,31 +17,16 @@ WINDOWS_CANDIDATES = (
     r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
     r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
 )
-MAC_CANDIDATES = (
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-)
-LINUX_NAMES = ("google-chrome", "chromium", "chromium-browser", "microsoft-edge")
 
 
 def find_chromium() -> str | None:
     override = os.environ.get("CAPRI_BROWSER")
     if override and Path(override).exists():
         return override
-    if sys.platform == "win32":
-        for raw in WINDOWS_CANDIDATES:
-            path = Path(os.path.expandvars(raw))
-            if path.is_file():
-                return str(path)
-    elif sys.platform == "darwin":
-        for raw in MAC_CANDIDATES:
-            if Path(raw).exists():
-                return raw
-    for name in LINUX_NAMES:
-        found = shutil.which(name)
-        if found:
-            return found
+    for raw in WINDOWS_CANDIDATES:
+        path = Path(os.path.expandvars(raw))
+        if path.is_file():
+            return str(path)
     return None
 
 

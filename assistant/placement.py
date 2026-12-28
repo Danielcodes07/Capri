@@ -1,7 +1,7 @@
 """Pop-up geometry as pure functions over plain rectangles (unit-tested).
 
 Always computed from the monitor's usable area (Qt availableGeometry), which
-already excludes the taskbar, Dock, menu bar and Linux panels.
+already excludes the taskbar.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ class Rect:
 
 
 def safe_area(available: Rect, full: Rect) -> Rect:
-    """Shrink the usable area when the OS reserves nothing (auto-hide taskbar, some Linux/Wayland)."""
+    """Shrink the usable area when Windows reserves nothing (an auto-hidden taskbar)."""
     top = available.y
     bottom = available.bottom
     if available.bottom >= full.bottom:

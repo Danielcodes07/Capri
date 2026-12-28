@@ -1,14 +1,12 @@
 """Capri self-check: prints PASS / WARN / FAIL with a fix for each item.
 
-  .venv/Scripts/python scripts/doctor.py      (Windows)
-  .venv/bin/python scripts/doctor.py          (macOS, Linux)
+  .venv\\Scripts\\python scripts\\doctor.py
   add --deep to also verify model SHA-256 hashes and start the model server
 """
 from __future__ import annotations
 
 import argparse
 import importlib
-import os
 import platform
 import subprocess
 import sys
@@ -45,7 +43,7 @@ def check_packages() -> None:
             record("PASS", f"package {package}", "importable")
         except Exception as error:
             optional = module in ("faster_whisper", "sounddevice")
-            fix = "sudo apt install libportaudio2" if module == "sounddevice" and sys.platform.startswith("linux") else "Run scripts/setup.py"
+            fix = "Run scripts/setup.py"
             record("WARN" if optional else "FAIL", f"package {package}", f"{type(error).__name__}: {error}"[:120], fix)
 
 
@@ -95,28 +93,20 @@ def check_ports() -> None:
 
 
 def check_display() -> None:
-    from core.screen import capture, is_wayland, looks_blank
+    from core.screen import capture, looks_blank
 
-    if sys.platform.startswith("linux"):
-        session = os.environ.get("XDG_SESSION_TYPE", "unknown")
-        record("FAIL" if is_wayland() else "PASS", "display server", session,
-               "Log out and pick an X11/Xorg session" if is_wayland() else "")
     try:
         shot = capture(reject_blank=False)
         blank = looks_blank(shot.image)
         record("FAIL" if blank else "PASS", "screen capture", f"{shot.image.size[0]}x{shot.image.size[1]}, monitor {shot.monitor}",
-               "macOS: System Settings > Privacy & Security > Screen Recording, enable your terminal/Python" if blank else "")
+               "Close or move any protected window (video player, sign-in prompt) and try again" if blank else "")
     except Exception as error:
         record("FAIL", "screen capture", str(error)[:120], "See README > Permissions")
     try:
         import pyautogui
 
         size = pyautogui.size()
-        record("PASS", "mouse control", f"pyautogui sees {size.width}x{size.height}",
-               "")
-        if sys.platform == "darwin":
-            record("WARN", "Accessibility", "cannot be verified automatically",
-                   "System Settings > Privacy & Security > Accessibility and Input Monitoring: enable your terminal/Python")
+        record("PASS", "mouse control", f"pyautogui sees {size.width}x{size.height}", "")
     except Exception as error:
         record("FAIL", "mouse control", str(error)[:120], "See README > Permissions")
 
@@ -141,7 +131,7 @@ def check_microphone() -> None:
         device = sounddevice.query_devices(kind="input")
         record("PASS", "microphone", str(device.get("name", "default input")))
     except Exception as error:
-        fix = "sudo apt install libportaudio2" if sys.platform.startswith("linux") else "Connect a microphone and allow access in OS privacy settings"
+        fix = "Connect a microphone, and allow desktop apps to use it in Settings > Privacy & security > Microphone"
         record("WARN", "microphone", str(error)[:120], fix + " (typing still works)")
 
 

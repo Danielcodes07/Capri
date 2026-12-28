@@ -327,8 +327,8 @@ def fake_desktop(tmp_path, monkeypatch, names):
 def test_desktop_items_are_found_by_the_name_under_their_icon(tmp_path, monkeypatch):
     launcher_mod = fake_desktop(tmp_path, monkeypatch, ["Budget 2026.xlsx", "Photoshop.lnk", "Projects/",
                                                         "desktop.ini", "Help.pdf"])
-    monkeypatch.setattr(launcher_mod.sys, "platform", "linux")       # no Start menu: the desktop decides
-    monkeypatch.setattr(launcher_mod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(launcher_mod, "_read_start_apps", lambda: {})  # nothing installed: the desktop decides
+    monkeypatch.setattr(launcher_mod, "_app_path", lambda exe: None)
     found = launcher_mod.Launcher()
     assert found.resolve(["budget 2026"]).command == str(tmp_path / "Budget 2026.xlsx")
     assert found.resolve(["Budget 2026.xlsx"]).kind == "file"
@@ -345,7 +345,6 @@ def test_an_unknown_name_re_reads_the_app_list_once(monkeypatch):
 
     reads = []
     lists = [{}, {"Fooapp": "foo.id"}]
-    monkeypatch.setattr(launcher_mod.sys, "platform", "win32")
     monkeypatch.setattr(launcher_mod, "_read_start_apps", lambda: reads.append(1) or lists[len(reads) - 1])
     monkeypatch.setattr(launcher_mod, "_app_path", lambda exe: None)
     monkeypatch.setattr(launcher_mod, "desktop_items", lambda: {})

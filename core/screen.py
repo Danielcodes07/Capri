@@ -1,8 +1,6 @@
 """Screen capture of the monitor under the cursor, plus the pixel-to-screen mapping."""
 from __future__ import annotations
 
-import os
-import sys
 from dataclasses import dataclass
 
 import mss
@@ -36,12 +34,6 @@ class Capture:
         return self.monitor.height / self.image.height
 
 
-def is_wayland() -> bool:
-    return sys.platform.startswith("linux") and (
-        os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
-    ) and not os.environ.get("DISPLAY")
-
-
 def cursor_position() -> tuple[int, int] | None:
     try:
         import pyautogui
@@ -67,8 +59,6 @@ def looks_blank(image: Image.Image) -> bool:
 
 
 def capture(point: tuple[int, int] | None = None, reject_blank: bool = True) -> Capture:
-    if is_wayland():
-        raise CapriError(Code.WAYLAND_UNSUPPORTED)
     try:
         with mss.mss() as grabber:
             mon = _monitor_under(point if point is not None else cursor_position(), grabber.monitors)

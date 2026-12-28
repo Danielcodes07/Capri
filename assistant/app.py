@@ -1,7 +1,7 @@
 """Capri assistant: tray icon, global hotkey, pop-up, and the VisionPsy2 server lifecycle.
 
   python -m assistant.app          start (or, if already running, open the pop-up)
-  python -m assistant.app --show   open the pop-up right away (for desktops without a tray)
+  python -m assistant.app --show   open the pop-up right away (the desktop shortcut does this)
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from core import settings as user_settings
 from core.errors import CapriError
 from core.logging_utils import setup_app_logging
 from core.route import route
-from core.screen import capture, changed_percent, is_wayland
+from core.screen import capture, changed_percent
 
 log = logging.getLogger("capri.assistant")
 INSTANCE_KEY = f"capri-assistant-{getpass.getuser()}"
@@ -161,9 +161,6 @@ class Assistant(QObject):
         if self.hotkeys is not None:
             self.hotkeys.stop()
             self.hotkeys = None
-        if is_wayland():
-            self._notify("Wayland blocks global hotkeys. Use the tray icon, or log in with an X11 session.")
-            return
         try:
             from assistant.hotkeys import GlobalHotkeys
 

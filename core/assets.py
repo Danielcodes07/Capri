@@ -6,7 +6,6 @@ imports this before the virtual environment exists.
 from __future__ import annotations
 
 import platform
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -74,20 +73,13 @@ WHISPER_URL = f"{HF}/Systran/faster-whisper-base/resolve/main"
 ALL_MODELS: tuple[ModelAsset, ...] = (VISION_MODEL, VISION_MMPROJ, PLANNER_MODEL)
 
 
-def llama_archive_name() -> str | None:
-    machine = platform.machine().lower()
-    is_arm = machine in ("arm64", "aarch64")
-    if sys.platform == "win32":
-        return f"llama-{LLAMA_CPP_TAG}-bin-win-cpu-{'arm64' if is_arm else 'x64'}.zip"
-    if sys.platform == "darwin":
-        return f"llama-{LLAMA_CPP_TAG}-bin-macos-{'arm64' if is_arm else 'x64'}.tar.gz"
-    if sys.platform.startswith("linux"):
-        return f"llama-{LLAMA_CPP_TAG}-bin-ubuntu-{'arm64' if is_arm else 'x64'}.tar.gz"
-    return None
+def llama_archive_name() -> str:
+    is_arm = platform.machine().lower() in ("arm64", "aarch64")
+    return f"llama-{LLAMA_CPP_TAG}-bin-win-cpu-{'arm64' if is_arm else 'x64'}.zip"
 
 
 def llama_server_executable() -> Path | None:
-    name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    name = "llama-server.exe"
     if not LLAMA_DIR.exists():
         return None
     for candidate in sorted(LLAMA_DIR.rglob(name)):

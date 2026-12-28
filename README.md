@@ -6,7 +6,7 @@ Benchmark results: [RESULTS.md](RESULTS.md)
 
 ## Requirements
 
-- Windows 10/11, macOS 12+, or Linux with an X11 session
+- Windows 10 or 11 (Capri is built for Windows only)
 - Python 3.10 or newer
 - 8 GB RAM and 4 GB free disk space
 - Internet for the first setup only
@@ -14,13 +14,12 @@ Benchmark results: [RESULTS.md](RESULTS.md)
 ## Setup
 
 1. Download or clone the project and open a terminal in the project folder.
-2. Install [Python](https://www.python.org/downloads/) if you don't have it. On Windows, tick *"Add python.exe to PATH"* in the installer.
+2. Install [Python](https://www.python.org/downloads/) if you don't have it, and tick *"Add python.exe to PATH"* in the installer.
 3. Run setup:
 
-   | OS | Command |
-   |---|---|
-   | Windows | `py scripts\setup.py` |
-   | macOS / Linux | `python3 scripts/setup.py` |
+   ```
+   py scripts\setup.py
+   ```
 
 Setup creates a virtual environment, installs the packages, downloads llama.cpp and the models (about 2 GB), runs a quick self-test, and offers to create a desktop shortcut. It ends with **`Capri is ready.`**
 
@@ -36,18 +35,9 @@ If a download is interrupted, run setup again; it resumes and skips anything alr
 
 ## Starting Capri
 
-Double-click the launcher for your OS, or run the command from the project folder:
+Double-click the **Capri** desktop shortcut or `start.bat`, or run `.venv\Scripts\pythonw -m assistant.app --show` from the project folder.
 
-| OS | Launcher | Command |
-|---|---|---|
-| Windows | `start.bat` or the **Capri** desktop shortcut | `.venv\Scripts\pythonw -m assistant.app --show` |
-| macOS | `start.command` | `.venv/bin/python -m assistant.app` |
-| Linux | `start.sh` | `.venv/bin/python -m assistant.app` |
-
-On Windows, Capri starts without a terminal window and opens its pop-up straight away; after that it waits in the tray. To make the shortcut later, run `py scripts\setup.py --create-shortcut`.
-
-
-On macOS or Linux, if double-clicking does nothing, run `chmod +x start.command start.sh` once.
+Capri starts without a terminal window and opens its pop-up straight away; after that it waits in the tray. To make the shortcut later, run `py scripts\setup.py --create-shortcut`.
 
 ## Using Capri
 
@@ -105,17 +95,14 @@ Drag the pop-up by its top bar. Double-click the bar to put it back at the botto
 
 ## Permissions
 
-- **macOS:** in *System Settings → Privacy & Security*, allow your terminal under **Screen Recording**, **Accessibility**, **Input Monitoring** and **Microphone**. Then restart Capri.
-- **Linux:** log in with an **X11** session, because Wayland blocks hotkeys, screenshots and clicks. For the mic, run `sudo apt install libportaudio2`. If there's no tray icon, run `python -m assistant.app --show`.
-- **Windows:** nothing extra is needed. Display scaling is handled automatically.
+Nothing extra is needed. Display scaling is handled automatically. For voice, allow desktop apps to use the microphone in *Settings → Privacy & security → Microphone*. Windows doesn't let normal apps click into windows that run as administrator; run Capri as administrator if you need that.
 
 ## Running the benchmark
 
 The benchmark opens a browser window with a fictional invoice app and runs the agent on 5 scenarios: 3 layouts to complete, and 2 where it must stop. Don't touch the mouse or keyboard while it runs (about 4 minutes).
 
-```bash
-.venv/Scripts/python scripts/run_benchmark.py      # Windows
-.venv/bin/python scripts/run_benchmark.py          # macOS / Linux
+```
+.venv\Scripts\python scripts\run_benchmark.py
 ```
 
 Results are saved in `runs/<timestamp>/` and summarised in `RESULTS.md`.
@@ -137,6 +124,5 @@ Run `python scripts/doctor.py`. It checks the install, models, port, screen capt
 | Model files missing | Run setup again |
 | Port 8181 in use | Close the other program, or set `CAPRI_VISION_PORT` to a free port |
 | Model is slow or times out | Close heavy apps; raise `CAPRI_VISION_TIMEOUT` (seconds) |
-| Blank screenshot on macOS | Grant Screen Recording (see Permissions) |
+| Blank screenshot | A protected window (video player, sign-in prompt) can hide the screen; close or move it and try again |
 | Hotkey doesn't work | Another app may use it; change it from the tray menu |
-| `start.sh: Permission denied` | `chmod +x start.sh start.command` |

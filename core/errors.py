@@ -17,7 +17,6 @@ class Code(str, Enum):
     MODEL_BAD_RESPONSE = "model_bad_response"
     SCREEN_CAPTURE_BLANK = "screen_capture_blank"
     SCREEN_CAPTURE_FAILED = "screen_capture_failed"
-    WAYLAND_UNSUPPORTED = "wayland_unsupported"
     ACTION_FAILED = "action_failed"
     INTERRUPTED = "interrupted"
 
@@ -46,14 +45,11 @@ GUIDANCE: dict[Code, tuple[str, str]] = {
     Code.MODEL_BAD_RESPONSE: ("The model returned an answer that could not be used.", "Nothing was clicked. Try again."),
     Code.SCREEN_CAPTURE_BLANK: (
         "The screenshot came back blank.",
-        "On macOS, allow Screen Recording for your terminal or Python in System Settings > Privacy & Security.",
+        "A protected window (such as a video player or a sign-in prompt) may be hiding the screen. Try again, or run "
+        "`python scripts/doctor.py`.",
     ),
     Code.SCREEN_CAPTURE_FAILED: ("The screen could not be captured.", "Run `python scripts/doctor.py`."),
-    Code.WAYLAND_UNSUPPORTED: (
-        "Wayland blocks screenshots, clicks and global hotkeys.",
-        "Log out and choose an X11 (Xorg) session; the tray icon still works.",
-    ),
-    Code.ACTION_FAILED: ("The click or key press could not be performed.", "Check the OS permissions listed in the README."),
+    Code.ACTION_FAILED: ("The click or key press could not be performed.", "If the window in front is an administrator app, run Capri as administrator too."),
     Code.INTERRUPTED: ("The run was stopped by the user or the failsafe.", "Nothing else will be clicked."),
 }
 

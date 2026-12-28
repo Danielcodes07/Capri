@@ -51,8 +51,7 @@ def test_on_screen_targets_become_click_steps(goal, steps):
     ("press the down arrow", "key", "", "down"),
     ("scroll down", "scroll", "", "down"),
 ])
-def test_everyday_requests_use_the_quickest_route(goal, kind, target, text, monkeypatch):
-    monkeypatch.setattr("core.intent.sys.platform", "win32")
+def test_everyday_requests_use_the_quickest_route(goal, kind, target, text):
     assert kinds(goal) == [(kind, target, text)]
 
 

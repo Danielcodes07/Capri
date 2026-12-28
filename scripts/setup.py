@@ -1,6 +1,6 @@
-"""One-command first-time setup for Capri. Safe to run again: it skips what is verified.
+"""One-command first-time setup for Capri (Windows 10/11). Safe to run again: it skips what is verified.
 
-  python scripts/setup.py                  (Windows: py scripts\\setup.py; macOS/Linux: python3 scripts/setup.py)
+  py scripts\\setup.py
   --check-only       verify everything, install nothing
   --force            redo every step (re-download, reinstall)
   --create-shortcut  create the desktop shortcut without asking
@@ -36,9 +36,13 @@ def say(text: str) -> None:
 
 
 def python_hint() -> str:
-    if sys.platform == "win32":
-        return "py scripts\\setup.py"
-    return "python3 scripts/setup.py"
+    return "py scripts\\setup.py"
+
+
+def check_windows() -> None:
+    if sys.platform != "win32":
+        say("Capri runs on Windows 10 and 11 only.")
+        raise SystemExit(1)
 
 
 def check_python() -> None:
@@ -48,6 +52,7 @@ def check_python() -> None:
         raise SystemExit(1)
 
 
+check_windows()
 check_python()
 
 from core import assets  # noqa: E402
@@ -58,27 +63,22 @@ VENV = ROOT / ".venv"
 
 
 def venv_python() -> Path:
-    return VENV / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    return VENV / "Scripts" / "python.exe"
 
 
 def ram_gb() -> float | None:
     try:
-        if sys.platform == "win32":
-            import ctypes
+        import ctypes
 
-            class MemoryStatus(ctypes.Structure):
-                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
-                            ("avail", ctypes.c_ulonglong), ("pt", ctypes.c_ulonglong), ("pa", ctypes.c_ulonglong),
-                            ("vt", ctypes.c_ulonglong), ("va", ctypes.c_ulonglong), ("ve", ctypes.c_ulonglong)]
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                        ("avail", ctypes.c_ulonglong), ("pt", ctypes.c_ulonglong), ("pa", ctypes.c_ulonglong),
+                        ("vt", ctypes.c_ulonglong), ("va", ctypes.c_ulonglong), ("ve", ctypes.c_ulonglong)]
 
-            status = MemoryStatus()
-            status.length = ctypes.sizeof(MemoryStatus)
-            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
-            return status.total / 1e9
-        if sys.platform == "darwin":
-            out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout
-            return int(out.strip()) / 1e9
-        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(MemoryStatus)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+        return status.total / 1e9
     except Exception:
         return None
 
@@ -95,11 +95,6 @@ def step_prerequisites(results: dict) -> bool:
     if ram is not None and ram < MIN_RAM_GB:
         say("  Less RAM than recommended; Capri may be slow or run out of memory.")
         ok = free >= MIN_FREE_GB
-    if sys.platform.startswith("linux"):
-        if not Path("/usr/lib/x86_64-linux-gnu/libportaudio.so.2").exists() and not shutil.which("pactl"):
-            say("  Note: for the microphone install PortAudio: sudo apt install libportaudio2")
-        if os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
-            say("  Note: you are on Wayland. Screenshots, clicks and hotkeys need an X11 (Xorg) session.")
     results["prerequisites"] = "ok" if ok else "failed"
     return ok
 
@@ -123,8 +118,6 @@ def step_venv(results: dict, args: argparse.Namespace) -> bool:
     created = subprocess.run([sys.executable, "-m", "venv", str(VENV)])
     if created.returncode != 0:
         say("  Could not create the virtual environment.")
-        if sys.platform.startswith("linux"):
-            say("  On Debian/Ubuntu install it first: sudo apt install python3-venv")
         results["venv"] = "failed"
         return False
     results["venv"] = "created"
@@ -158,11 +151,6 @@ def step_packages(results: dict, args: argparse.Namespace) -> bool:
 def step_llama(results: dict, args: argparse.Namespace) -> bool:
     say(f"[4/8] llama.cpp server (release {assets.LLAMA_CPP_TAG}, prebuilt, CPU)")
     name = assets.llama_archive_name()
-    if name is None:
-        say(f"  No prebuilt llama.cpp for {sys.platform}/{platform.machine()}. Build it from source "
-            f"(https://github.com/ggml-org/llama.cpp, tag {assets.LLAMA_CPP_TAG}) and put llama-server in vendor/llama.cpp/.")
-        results["llama.cpp"] = "unsupported platform"
-        return False
     binary = assets.llama_server_executable()
     marker = assets.LLAMA_DIR / "CAPRI_VERSION.json"
     if binary and not args.force:
@@ -250,43 +238,26 @@ def step_selftest(results: dict) -> bool:
 
 
 def desktop_dir() -> Path:
-    if sys.platform == "win32":
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
-                             capture_output=True, text=True).stdout.strip()
-        if out:
-            return Path(out)
-    if sys.platform.startswith("linux") and shutil.which("xdg-user-dir"):
-        out = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True).stdout.strip()
-        if out:
-            return Path(out)
-    return Path.home() / "Desktop"
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
+                         capture_output=True, text=True).stdout.strip()
+    return Path(out) if out else Path.home() / "Desktop"
 
 
 def create_shortcut() -> Path:
     desktop = desktop_dir()
     desktop.mkdir(parents=True, exist_ok=True)
-    if sys.platform == "win32":
-        link = desktop / "Capri.lnk"
+    link = desktop / "Capri.lnk"
 
-        def ps(path: Path) -> str:  # PowerShell single-quoted literal
-            return "'" + str(path).replace("'", "''") + "'"
+    def ps(path: Path) -> str:  # PowerShell single-quoted literal
+        return "'" + str(path).replace("'", "''") + "'"
 
-        # straight to pythonw: no console window, and the pop-up opens as soon as Capri starts
-        script = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({ps(link)});"
-                  f"$s.TargetPath={ps(ROOT / '.venv' / 'Scripts' / 'pythonw.exe')};"
-                  "$s.Arguments='-m assistant.app --show';"
-                  f"$s.WorkingDirectory={ps(ROOT)};$s.IconLocation={ps(ROOT / 'assistant' / 'capri.ico')};"
-                  "$s.Description='Capri screen assistant';$s.Save()")
-        subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True, capture_output=True)
-        return link
-    if sys.platform == "darwin":
-        link = desktop / "Capri.command"
-        link.write_text(f'#!/bin/bash\ncd "{ROOT}" && ./start.command\n', encoding="utf-8")
-    else:
-        link = desktop / "capri.desktop"
-        link.write_text("[Desktop Entry]\nType=Application\nName=Capri\nComment=Capri screen assistant\n"
-                        f"Exec=bash -c 'cd \"{ROOT}\" && ./start.sh'\nPath={ROOT}\nTerminal=true\n", encoding="utf-8")
-    link.chmod(0o755)
+    # straight to pythonw: no console window, and the pop-up opens as soon as Capri starts
+    script = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({ps(link)});"
+              f"$s.TargetPath={ps(ROOT / '.venv' / 'Scripts' / 'pythonw.exe')};"
+              "$s.Arguments='-m assistant.app --show';"
+              f"$s.WorkingDirectory={ps(ROOT)};$s.IconLocation={ps(ROOT / 'assistant' / 'capri.ico')};"
+              "$s.Description='Capri screen assistant';$s.Save()")
+    subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True, capture_output=True)
     return link
 
 
@@ -340,9 +311,8 @@ def main() -> int:
     for key, value in results.items():
         say(f"  {key:16} {value}")
     if ok:
-        start = "start.bat" if sys.platform == "win32" else ("./start.command" if sys.platform == "darwin" else "./start.sh")
         say("\nCapri is ready." if not args.check_only else "\nEverything checked is in place.")
-        say(f"Start the assistant: double-click {start}  (or run: {venv_python().relative_to(ROOT)} -m assistant.app)")
+        say("Start Capri: double-click start.bat or the Capri desktop shortcut")
         say("Run the benchmark: " + str(venv_python().relative_to(ROOT)) + " scripts/run_benchmark.py")
         return 0
     say("\nSetup did not finish. Fix the item marked failed/missing above and run it again: " + python_hint())

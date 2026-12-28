@@ -1,8 +1,7 @@
 """Open websites, web searches, apps and folders through the operating system: faster and surer than finding an icon.
 
-Only http and https addresses are opened. Apps are found by name in the installed-apps list (Windows' Start menu
-"All apps"), with `open -a` (macOS) or on the PATH (Linux), then among the files and shortcuts on the desktop;
-nothing is guessed when two match.
+Only http and https addresses are opened. Apps are found by name in the installed-apps list (the Start menu's
+"All apps"), then among the files and shortcuts on the desktop; nothing is guessed when two match.
 """
 from __future__ import annotations
 
@@ -10,9 +9,7 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
-import sys
 import threading
 import time
 import webbrowser
@@ -45,8 +42,6 @@ SEARCH_HOSTS = {"youtube.com": "youtube", "wikipedia.org": "wikipedia", "amazon.
                 "maps.google.com": "maps", "spotify.com": "spotify"}
 BROWSERS = {"chrome": "chrome.exe", "google chrome": "chrome.exe", "edge": "msedge.exe", "microsoft edge": "msedge.exe",
             "firefox": "firefox.exe", "mozilla firefox": "firefox.exe", "brave": "brave.exe", "opera": "opera.exe"}
-MAC_BROWSERS = {"chrome.exe": "Google Chrome", "msedge.exe": "Microsoft Edge", "firefox.exe": "Firefox",
-                "brave.exe": "Brave Browser", "opera.exe": "Opera"}
 URL_LIKE = re.compile(r"^(?:https?://)?(?:www\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)*\.[a-z]{2,}"
                       r"(?::\d{1,5})?(?:[/?#]\S*)?$", re.IGNORECASE)
 DESKTOP_APP_SUFFIXES = (".lnk", ".exe", ".appref-ms")
@@ -172,7 +167,7 @@ class Launcher:
         with self._lock:
             stale = refresh and (not self._apps or time.monotonic() - self._read_at > APP_LIST_MAX_AGE_S)
             if self._apps is None or stale:
-                self._apps = _read_start_apps() if sys.platform == "win32" else {}
+                self._apps = _read_start_apps()
                 self._read_at = time.monotonic()
             return self._apps
 
@@ -180,7 +175,7 @@ class Launcher:
         """The first of `names` that is a folder, an installed app, a desktop item or a known website. Checked in
         that order, quickest and surest first; the app list is re-read once before giving up."""
         found = self._resolve(names, self.installed_apps())
-        if found is None and sys.platform == "win32":
+        if found is None:
             apps = self.installed_apps(refresh=True)
             found = self._resolve(names, apps, apps_only=True)
         return found
@@ -197,23 +192,17 @@ class Launcher:
             key = name.strip().lower()
             if key in FOLDERS:
                 folder = FOLDERS[key]
-                if sys.platform == "win32" and folder in WINDOWS_FOLDERS:
+                if folder in WINDOWS_FOLDERS:
                     return Resolved(folder, "folder", WINDOWS_FOLDERS[folder])  # follows OneDrive redirection
                 return Resolved(folder or "Home", "folder", str(Path.home() / folder))
-            if sys.platform == "win32" and key in WINDOWS_SPECIAL:
+            if key in WINDOWS_SPECIAL:
                 return Resolved(name, "app", WINDOWS_SPECIAL[key])
-            found = match_app(name, apps) if sys.platform == "win32" else None
+            found = match_app(name, apps)
             if found:
                 return Resolved(found[0], "app", "shell:AppsFolder\\" + found[1])
-            if sys.platform == "win32":
-                exe = _app_path(key.replace(" ", "") + ".exe")
-                if exe:
-                    return Resolved(name, "app", exe)
-            elif sys.platform == "darwin":
-                if subprocess.run(["open", "-Ra", name], capture_output=True).returncode == 0:
-                    return Resolved(name, "app", name)
-            elif shutil.which(key.replace(" ", "-")):
-                return Resolved(name, "app", shutil.which(key.replace(" ", "-")) or "")
+            exe = _app_path(key.replace(" ", "") + ".exe")
+            if exe:
+                return Resolved(name, "app", exe)
             desktop = desktop_items() if desktop is None else desktop
             on_desktop = match_app(name, desktop, skip_helpers=False)
             if on_desktop:
@@ -231,13 +220,7 @@ class Launcher:
             self.open_url(resolved.command)
             return
         try:
-            if sys.platform == "win32":
-                os.startfile(resolved.command)  # noqa: S606 (a resolved app, folder or shell location)
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", resolved.command] if resolved.kind == "folder" else ["open", "-a", resolved.command])
-            else:
-                subprocess.Popen(["xdg-open", resolved.command] if resolved.kind == "folder" else [resolved.command],
-                                 start_new_session=True)
+            os.startfile(resolved.command)  # noqa: S606 (a resolved app, folder, file or shell location)
         except OSError as error:
             raise LaunchError(f"I couldn't open {resolved.name} ({error.strerror or error}).") from error
 
@@ -245,11 +228,8 @@ class Launcher:
         url = normalize_url(url)
         exe = BROWSERS.get(browser.lower(), "") if browser else ""
         try:
-            if exe and sys.platform == "win32" and _app_path(exe):
+            if exe and _app_path(exe):
                 subprocess.Popen([_app_path(exe) or exe, url])
-                return
-            if exe and sys.platform == "darwin":
-                subprocess.Popen(["open", "-a", MAC_BROWSERS.get(exe, browser), url])
                 return
         except OSError as error:
             log.warning("could not open %s in %s (%s); using the default browser", url, browser, error)
@@ -259,14 +239,13 @@ class Launcher:
 
 def desktop_folders() -> list[Path]:
     """The user's desktop (wherever Windows has moved it, e.g. into OneDrive) and the desktop shared by all users."""
-    folders: list[Path] = []
-    if sys.platform == "win32":
-        import ctypes
+    import ctypes
 
-        for csidl in (0x0010, 0x0019):  # CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY
-            buffer = ctypes.create_unicode_buffer(260)
-            if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buffer) == 0 and buffer.value:
-                folders.append(Path(buffer.value))
+    folders: list[Path] = []
+    for csidl in (0x0010, 0x0019):  # CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY
+        buffer = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buffer) == 0 and buffer.value:
+            folders.append(Path(buffer.value))
     folders.append(Path.home() / "Desktop")
     unique: list[Path] = []
     for folder in folders:
@@ -307,8 +286,6 @@ def desktop_items() -> dict[str, str]:
 
 def _app_path(exe: str) -> str | None:
     """Windows' App Paths registry: where installers say an app's .exe is."""
-    if sys.platform != "win32":
-        return None
     import winreg
 
     for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):

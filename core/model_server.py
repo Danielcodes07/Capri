@@ -171,7 +171,7 @@ class ManagedServer:
         self.log_path = config.LOGS_DIR / f"server_{self.spec.name}.log"
         log_handle = self.log_path.open("w", encoding="utf-8", errors="replace")
         # no console window: Capri itself may run without one (pythonw)
-        creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         log.info("starting %s server: %s", self.spec.name, " ".join(command))
         self.process = subprocess.Popen(
             command,
@@ -192,7 +192,7 @@ class ManagedServer:
             self.watchdog = subprocess.Popen(
                 [sys.executable, "-c", WATCHDOG_CODE, str(self.process.pid)],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                creationflags=subprocess.CREATE_NO_WINDOW,
             )
         except OSError:
             log.warning("could not start the server watchdog; the server is still stopped on normal exit")

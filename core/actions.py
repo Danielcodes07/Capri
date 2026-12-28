@@ -1,7 +1,7 @@
 """Click, type, key and scroll at a point chosen in screenshot pixels.
 
 Screenshot pixels are mapped to screen coordinates at runtime, so Windows
-display scaling, macOS Retina and multi-monitor setups are handled the same way.
+display scaling and multi-monitor setups are handled the same way.
 """
 from __future__ import annotations
 
